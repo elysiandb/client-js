@@ -296,6 +296,44 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         await db.entity(TAGS).deleteAll();
     });
 
+    it("writes nothing from a batch with one invalid document", async () => {
+        const SHOWS = name("shows");
+        const shows = db.entity(SHOWS);
+        await db.entities.create(SHOWS, { title: { type: "string", required: true }, minutes: "number" });
+
+        const error = await rejectsWith(
+            shows.createMany([
+                { title: "A", minutes: 1 },
+                { title: "B", minutes: "long" },
+                { title: "C", minutes: 3 },
+            ]),
+            400,
+        );
+        assert.equal(error.isValidationError, true);
+        assert.deepEqual(error.validationErrors.map((entry) => entry.field), ["minutes"]);
+        assert.ok(error.validationErrors.every((entry) => entry.index === undefined || entry.index === 1));
+        assert.equal(await shows.count(), 0);
+    });
+
+    it("shows the request limits in the configuration on servers that have them", async (t) => {
+        type Limits = {
+            Server?: { HTTP?: Record<string, unknown>; TCP?: Record<string, unknown> };
+            Api?: { Import?: Record<string, unknown> };
+        };
+        const config = await db.admin.config<Limits>();
+        if (config.Server?.HTTP?.MaxRequestBodyMB === undefined) return t.skip("no request limits in GET /config");
+        assert.deepEqual(
+            [
+                config.Server.HTTP.MaxRequestBodyMB,
+                config.Server.HTTP.MaxHeaderKB,
+                config.Server.HTTP.QueueTimeoutMs,
+                config.Server.TCP?.MaxLineKB,
+                config.Api?.Import?.MaxBodyMB,
+            ],
+            [0, 0, 0, 0, 0],
+        );
+    });
+
     it("refuses to import a null document without erasing the entity type", async (t) => {
         if (!hasReady) return t.skip("older servers erase the entity type and answer 500");
         const TAGS = name("tags_null");
