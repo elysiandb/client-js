@@ -130,6 +130,12 @@ const { ok, version } = await db.health(); // { ok: true, status: 200, version: 
 
 ElysianDB répond `503` tant qu'il n'a pas fini de démarrer : `health()` renvoie alors `{ ok: false, status: 503 }`.
 
+Vérifiez que le serveur peut traiter les requêtes avec `ready()`, qui ne lève jamais d'erreur non plus et ne demande aucun identifiant. ElysianDB répond à `GET /ready` par `503` pendant qu'il démarre, s'arrête ou n'a aucun stockage ouvert, et les versions plus anciennes sans cette route répondent `404` :
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
 ## Authentification
 
 ElysianDB propose trois modes d'authentification (`security.authentication.mode`). Passez au client les identifiants correspondants :
@@ -494,6 +500,8 @@ const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
 
+ElysianDB écrit un import par lots de 1 000 documents : s'il s'arrête pendant un import, les lots écrits avant restent écrits. Un document `null` est refusé avec `400`, et rien n'est écrit.
+
 Sauvegardez et restaurez une instance entière, comptes compris :
 
 ```ts
@@ -579,7 +587,11 @@ Les options par appel sont `signal`, `timeout`, `retries`, `requestId` (envoyé 
 
 Seules les requêtes idempotentes (`GET`, `PUT`, `DELETE`) sont retentées, après une erreur réseau ou une réponse `429`, `502`, `503` ou `504`. Les requêtes `POST`, comme `create()`, une connexion ou un commit, ainsi que les opérations d'une transaction, ne sont jamais retentées. L'API Query (`query()`, `queryCount()` et `db.query()`) fait exception : elle ne fait que lire, et ElysianDB peut y répondre par `503 server busy` sous forte charge.
 
-ElysianDB refuse les écritures quand son disque est plein (`507`, sans nouvelle tentative) ou défaillant (`503`), avec `Retry-After: 30` : une écriture retentée attend alors 30 secondes.
+ElysianDB répond `503` avec `Retry-After` quand il est occupé, en cours d'arrêt ou incapable d'écrire sur son disque. Une requête qui attend trop longtemps un worker reçoit `503 server busy` et `Retry-After: 1`, et une écriture pendant un arrêt reçoit `503 server shutting down` et `Retry-After: 1` : dans les deux cas, rien n'est appliqué. Un disque défaillant donne `Retry-After: 30`.
+
+`507` signifie que les données ne peuvent pas être stockées : le disque est plein (`Retry-After: 30`), ou un type d'entité ne peut plus recevoir de documents (sans `Retry-After`, ses documents peuvent toujours être mis à jour). Cette réponse n'est jamais retentée.
+
+Un corps plus grand que la limite du serveur est refusé avec `413`, et des en-têtes de requête trop volumineux avec `431`.
 
 ## Hooks de requête et requêtes brutes
 
@@ -624,6 +636,7 @@ ElysianDB limite ce qu'une page peut faire entre origines différentes :
 | **Client** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | toutes |

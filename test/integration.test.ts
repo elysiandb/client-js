@@ -69,9 +69,11 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
     let db: ElysianDB;
     const BOOKS = name("books");
     const AUTHORS = name("authors");
+    let hasReady = false;
 
-    before(() => {
+    before(async () => {
         db = createClient(URL_NONE!);
+        hasReady = (await db.ready()).status !== 404;
     });
 
     after(async () => {
@@ -83,6 +85,17 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         const health = await db.health();
         assert.equal(health.ok, true);
         assert.match(health.version ?? "", /^\d+\.\d+\.\d+/);
+    });
+
+    it("checks readiness on servers that have GET /ready", async (t) => {
+        if (!hasReady) return t.skip("GET /ready is not available on this server");
+        assert.deepEqual(await db.ready(), { ok: true, status: 200, version: (await db.health()).version });
+    });
+
+    it("refuses request headers that are too large", async (t) => {
+        if (!hasReady) return t.skip("the header limit comes with GET /ready");
+        const error = await rejectsWith(db.entity(BOOKS).list({}, { headers: { "X-Large": "a".repeat(80 * 1024) } }), 431);
+        assert.equal(error.isUnavailable, false);
     });
 
     it("creates, reads, updates and deletes documents", async () => {
@@ -280,6 +293,17 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         const result = await db.admin.import({ [TAGS]: [{ id: "c", label: "C" }] });
         assert.equal(result.status, "import completed");
         assert.deepEqual((await db.entity(TAGS).list()).map((tag) => tag.id), ["c"]);
+        await db.entity(TAGS).deleteAll();
+    });
+
+    it("refuses to import a null document without erasing the entity type", async (t) => {
+        if (!hasReady) return t.skip("older servers erase the entity type and answer 500");
+        const TAGS = name("tags_null");
+        await db.entity(TAGS).create({ id: "kept", label: "K" });
+
+        const error = await rejectsWith(db.admin.import({ [TAGS]: [null] } as never), 400);
+        assert.match(error.message, /cannot write a null document/);
+        assert.deepEqual((await db.entity(TAGS).list()).map((tag) => tag.id), ["kept"]);
         await db.entity(TAGS).deleteAll();
     });
 

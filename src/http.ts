@@ -72,10 +72,12 @@ const STATUS_HINTS: Record<number, string> = {
     403: "forbidden",
     404: "not found",
     409: "conflict",
+    413: "request body too large",
     429: "too many requests",
+    431: "request headers too large",
     500: "internal server error",
     503: "service unavailable",
-    507: "insufficient storage, the disk of the server is full",
+    507: "insufficient storage, ElysianDB cannot store more data",
 };
 
 export class HttpClient {
