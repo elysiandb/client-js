@@ -176,9 +176,21 @@ export class ElysianDB {
      * Checks that the server is up (`GET /health`, which never needs credentials).
      * Never throws: a server that cannot be reached gives `{ ok: false, status: 0 }`.
      */
-    async health(options?: RequestOptions): Promise<HealthResult> {
+    health(options?: RequestOptions): Promise<HealthResult> {
+        return this.probe("/health", options);
+    }
+
+    /**
+     * Checks that the server can serve requests (`GET /ready`, which never needs credentials). ElysianDB answers
+     * `503` while it starts, stops or has no open storage. Never throws, like `health()`.
+     */
+    ready(options?: RequestOptions): Promise<HealthResult> {
+        return this.probe("/ready", options);
+    }
+
+    private async probe(path: string, options?: RequestOptions): Promise<HealthResult> {
         try {
-            const response = await this.http.send("GET", "/health", { ...options, auth: false });
+            const response = await this.http.send("GET", path, { ...options, auth: false });
             return { ok: true, status: response.status, version: response.headers.get("X-Elysian-Version") };
         } catch (error) {
             const status = (error as { status?: number }).status ?? 0;

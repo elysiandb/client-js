@@ -69,9 +69,11 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
     let db: ElysianDB;
     const BOOKS = name("books");
     const AUTHORS = name("authors");
+    let hasReady = false;
 
-    before(() => {
+    before(async () => {
         db = createClient(URL_NONE!);
+        hasReady = (await db.ready()).status !== 404;
     });
 
     after(async () => {
@@ -83,6 +85,17 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         const health = await db.health();
         assert.equal(health.ok, true);
         assert.match(health.version ?? "", /^\d+\.\d+\.\d+/);
+    });
+
+    it("checks readiness on servers that have GET /ready", async (t) => {
+        if (!hasReady) return t.skip("GET /ready is not available on this server");
+        assert.deepEqual(await db.ready(), { ok: true, status: 200, version: (await db.health()).version });
+    });
+
+    it("refuses request headers that are too large", async (t) => {
+        if (!hasReady) return t.skip("the header limit comes with GET /ready");
+        const error = await rejectsWith(db.entity(BOOKS).list({}, { headers: { "X-Large": "a".repeat(80 * 1024) } }), 431);
+        assert.equal(error.isUnavailable, false);
     });
 
     it("creates, reads, updates and deletes documents", async () => {
@@ -280,6 +293,55 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         const result = await db.admin.import({ [TAGS]: [{ id: "c", label: "C" }] });
         assert.equal(result.status, "import completed");
         assert.deepEqual((await db.entity(TAGS).list()).map((tag) => tag.id), ["c"]);
+        await db.entity(TAGS).deleteAll();
+    });
+
+    it("writes nothing from a batch with one invalid document", async () => {
+        const SHOWS = name("shows");
+        const shows = db.entity(SHOWS);
+        await db.entities.create(SHOWS, { title: { type: "string", required: true }, minutes: "number" });
+
+        const error = await rejectsWith(
+            shows.createMany([
+                { title: "A", minutes: 1 },
+                { title: "B", minutes: "long" },
+                { title: "C", minutes: 3 },
+            ]),
+            400,
+        );
+        assert.equal(error.isValidationError, true);
+        assert.deepEqual(error.validationErrors.map((entry) => entry.field), ["minutes"]);
+        assert.ok(error.validationErrors.every((entry) => entry.index === undefined || entry.index === 1));
+        assert.equal(await shows.count(), 0);
+    });
+
+    it("shows the request limits in the configuration on servers that have them", async (t) => {
+        type Limits = {
+            Server?: { HTTP?: Record<string, unknown>; TCP?: Record<string, unknown> };
+            Api?: { Import?: Record<string, unknown> };
+        };
+        const config = await db.admin.config<Limits>();
+        if (config.Server?.HTTP?.MaxRequestBodyMB === undefined) return t.skip("no request limits in GET /config");
+        assert.deepEqual(
+            [
+                config.Server.HTTP.MaxRequestBodyMB,
+                config.Server.HTTP.MaxHeaderKB,
+                config.Server.HTTP.QueueTimeoutMs,
+                config.Server.TCP?.MaxLineKB,
+                config.Api?.Import?.MaxBodyMB,
+            ],
+            [0, 0, 0, 0, 0],
+        );
+    });
+
+    it("refuses to import a null document without erasing the entity type", async (t) => {
+        if (!hasReady) return t.skip("older servers erase the entity type and answer 500");
+        const TAGS = name("tags_null");
+        await db.entity(TAGS).create({ id: "kept", label: "K" });
+
+        const error = await rejectsWith(db.admin.import({ [TAGS]: [null] } as never), 400);
+        assert.match(error.message, /cannot write a null document/);
+        assert.deepEqual((await db.entity(TAGS).list()).map((tag) => tag.id), ["kept"]);
         await db.entity(TAGS).deleteAll();
     });
 

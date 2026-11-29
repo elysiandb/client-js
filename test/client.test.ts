@@ -92,6 +92,30 @@ describe("authentication", () => {
         assert.deepEqual(await db.health(), { ok: true, status: 200, version: "0.4.0" });
         assert.equal(calls[0].headers.authorization, undefined);
     });
+
+    it("checks readiness without credentials", async () => {
+        const { db, calls } = client(
+            [
+                json({ status: "ready" }, 200, { "X-Elysian-Version": "0.4.1" }),
+                json({ status: "not ready" }, 503, { "X-Elysian-Version": "0.4.1" }),
+            ],
+            { auth: { token: "t" } },
+        );
+        assert.deepEqual(await db.ready(), { ok: true, status: 200, version: "0.4.1" });
+        assert.deepEqual(await db.ready(), { ok: false, status: 503, version: null });
+        assert.equal(calls[0].url.pathname, "/ready");
+        assert.equal(calls[0].method, "GET");
+        assert.equal(calls[0].headers.authorization, undefined);
+    });
+
+    it("never throws when the server cannot be reached for readiness", async () => {
+        const db = createClient("http://db.test", {
+            fetch: async () => {
+                throw new TypeError("fetch failed");
+            },
+        });
+        assert.deepEqual(await db.ready(), { ok: false, status: 0, version: null });
+    });
 });
 
 describe("entity routes", () => {
@@ -602,7 +626,14 @@ describe("retries", () => {
     it("explains a 507 without a body", async () => {
         const { fetch } = mockFetch(new Response(null, { status: 507 }));
         const db = createClient("http://db.test", { fetch });
-        await assert.rejects(db.kv.set("k", "v"), /failed with status 507: insufficient storage, the disk of the server is full/);
+        await assert.rejects(db.kv.set("k", "v"), /failed with status 507: insufficient storage, ElysianDB cannot store more data/);
+    });
+
+    it("explains a 413 and a 431 without a body", async () => {
+        const { fetch } = mockFetch(new Response(null, { status: 413 }), new Response(null, { status: 431 }));
+        const db = createClient("http://db.test", { fetch });
+        await assert.rejects(db.entity("books").create({}), /failed with status 413: request body too large/);
+        await assert.rejects(db.entity("books").list(), /failed with status 431: request headers too large/);
     });
 });
 

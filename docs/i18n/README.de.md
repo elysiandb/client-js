@@ -130,6 +130,12 @@ const { ok, version } = await db.health(); // { ok: true, status: 200, version: 
 
 ElysianDB antwortet mit `503`, bis der Start abgeschlossen ist: `health()` liefert dann `{ ok: false, status: 503 }`.
 
+Mit `ready()` prüfst du, ob der Server Anfragen bedienen kann. Auch diese Methode wirft nie und braucht keine Zugangsdaten. ElysianDB antwortet auf `GET /ready` mit `503`, solange es startet, herunterfährt oder keinen geöffneten Speicher hat, und ältere Versionen ohne diese Route antworten mit `404`:
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
 ## Authentifizierung
 
 ElysianDB kennt drei Authentifizierungsmodi (`security.authentication.mode`). Übergib dem Client die passenden Zugangsdaten:
@@ -494,6 +500,8 @@ const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
 
+ElysianDB schreibt einen Import in Batches von 1.000 Dokumenten: Bricht es während eines Imports ab, bleiben die zuvor geschriebenen Batches geschrieben. Ein `null`-Dokument wird mit `400` abgelehnt, und es wird nichts geschrieben.
+
 Eine komplette Instanz sichern und wiederherstellen, Konten eingeschlossen:
 
 ```ts
@@ -579,7 +587,11 @@ Die Optionen pro Aufruf sind `signal`, `timeout`, `retries`, `requestId` (gesend
 
 Nur idempotente Anfragen (`GET`, `PUT`, `DELETE`) werden wiederholt, und zwar nach einem Netzwerkfehler oder einer Antwort mit `429`, `502`, `503` oder `504`. `POST`-Anfragen wie `create()`, ein Login oder ein Commit sowie die Operationen einer Transaktion werden nie wiederholt. Die Ausnahme ist die Query API (`query()`, `queryCount()` und `db.query()`): Sie liest nur, und ElysianDB kann unter Last mit `503 server busy` antworten.
 
-ElysianDB lehnt Schreibvorgänge ab, wenn sein Datenträger voll ist (`507`, wird nicht wiederholt) oder ausfällt (`503`), und sendet dabei `Retry-After: 30`: Ein wiederholter Schreibvorgang wartet dann 30 Sekunden.
+ElysianDB antwortet mit `503` und `Retry-After`, wenn es ausgelastet ist, herunterfährt oder nicht auf seinen Datenträger schreiben kann. Eine Anfrage, die zu lange auf einen Worker wartet, erhält `503 server busy` und `Retry-After: 1`, und ein Schreibvorgang während des Herunterfahrens erhält `503 server shutting down` und `Retry-After: 1`: In beiden Fällen wird nichts angewendet. Ein ausfallender Datenträger liefert `Retry-After: 30`.
+
+`507` bedeutet, dass die Daten nicht gespeichert werden können: Der Datenträger ist voll (`Retry-After: 30`), oder ein Entitätstyp kann keine weiteren Dokumente aufnehmen (kein `Retry-After`, seine Dokumente können weiterhin aktualisiert werden). Diese Antwort wird nie wiederholt.
+
+Ein Body, der größer als das Limit des Servers ist, wird mit `413` abgelehnt, zu große Anfrage-Header mit `431`.
 
 ## Request-Hooks und direkte Anfragen
 
@@ -624,6 +636,7 @@ ElysianDB schränkt ein, was eine Seite über Origins hinweg tun kann:
 | **Client** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | beliebig |
