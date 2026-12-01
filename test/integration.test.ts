@@ -82,7 +82,9 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
     it("checks health and reads the server version", async () => {
         const health = await db.health();
         assert.equal(health.ok, true);
-        assert.match(health.version ?? "", /^\d+\.\d+\.\d+/);
+        const version = await db.version();
+        assert.match(version, /^\d+\.\d+\.\d+/);
+        assert.ok(health.version === null || health.version === version, `${health.version} is null or ${version}`);
     });
 
     it("creates, reads, updates and deletes documents", async () => {
@@ -421,9 +423,11 @@ describe("integration: token mode", { skip: !URL_TOKEN }, () => {
         const error = await rejectsWith(anonymous.entity("things").list(), 401);
         assert.equal(error.isUnauthorized, true);
         assert.equal((await anonymous.health()).ok, true);
+        assert.equal((await rejectsWith(anonymous.version(), 401)).isUnauthorized, true);
 
         const db = createClient(URL_TOKEN!, { auth: { token: TOKEN } });
         const THINGS = name("things");
+        assert.match(await db.version(), /^\d+\.\d+\.\d+/);
         const thing = await db.entity(THINGS).create({ label: "ok" });
         assert.equal((await db.entity(THINGS).get(thing.id)).label, "ok");
         await db.entity(THINGS).deleteAll();

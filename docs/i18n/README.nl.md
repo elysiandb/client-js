@@ -125,10 +125,16 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 Controleer met `health()` of de server draait. Deze methode gooit nooit een fout en heeft geen inloggegevens nodig:
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 ElysianDB antwoordt met `503` totdat het klaar is met opstarten: `health()` geeft dan `{ ok: false, status: 503 }` terug.
+
+`health().version` komt uit de header `X-Elysian-Version`, die ElysianDB vanaf 0.5.0 alleen naar geauthenticeerde requests stuurt: op die versies is de waarde dus `null`. Lees de versie van de server met `version()`, dat de inloggegevens van de client gebruikt (admin-inloggegevens als authenticatie aanstaat):
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## Authenticatie
 
@@ -613,7 +619,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB beperkt wat een pagina over origins heen kan doen:
 
 - De header `X-Request-Id` is niet toegestaan: een request met de optie `requestId` zakt voor de CORS-preflight. Laat `requestId` weg in browsers die een andere origin aanroepen.
-- Response-headers worden niet vrijgegeven: `health().version` is `null`, `error.requestId` en `error.retryAfter` zijn `undefined`, `send()` ziet alleen de headers die CORS standaard toestaat, zoals `Content-Type`, en `admin.backup()` noemt het bestand `elysiandb-backup.tar.gz`.
+- Response-headers worden niet vrijgegeven: `health().version` is `null` (gebruik `version()`), `error.requestId` en `error.retryAfter` zijn `undefined`, `send()` ziet alleen de headers die CORS standaard toestaat, zoals `Content-Type`, en `admin.backup()` noemt het bestand `elysiandb-backup.tar.gz`.
 
 `tx.create()` genereert ID's met `crypto.randomUUID()`, of met `crypto.getRandomValues()` op pagina's die niet via HTTPS worden geserveerd.
 
@@ -624,6 +630,7 @@ ElysianDB beperkt wat een pagina over origins heen kan doen:
 | **Client** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | elke |
