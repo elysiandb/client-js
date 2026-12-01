@@ -369,7 +369,7 @@ const authorId = await db.transaction(async (tx) => {
 回调成功完成时，`transaction()` 会提交事务并返回回调的结果。回调抛出异常时，它会回滚事务并重新抛出该错误。
 
 - 操作会在服务器端排队，并在提交时应用，要么全部生效，要么全部不生效。如果出现模式错误，或者要更新的文档在提交时已不存在，整个提交都会以 `400` 错误被拒绝。
-- `tx.create()` 返回带 `id` 的文档（未提供 `id` 时由客户端生成），这样事务中的其他文档就能链接到它（`{ "@entity": "authors", id: author.id }`）。
+- `tx.create()` 返回带 `id` 的文档（未提供 `id` 时由客户端生成），这样事务中的其他文档就能链接到它（`{ "@entity": "authors", id: author.id }`）。生成的 ID 与 ElysianDB 一样是 UUID v7：大致按创建顺序排列，但不作保证。
 - `tx.update()` 只适用于已经存储的文档：ElysianDB 会在更新入队时检查文档是否存在，因此更新同一事务中创建的文档会以 `400` 错误失败。这种情况下，请直接在 `tx.create()` 中写入所有字段。
 - 提交之前，排队中的操作无法被读取，无论是本客户端还是其他客户端。
 - 操作和提交都不会重试，以免有内容被重复入队或重复应用。ElysianDB 不会让未结束的事务过期：如果提交没有收到响应（网络错误、超时或中止），客户端会回滚该事务。不过，如果提交已经到达 ElysianDB，它仍可能已被应用，所以重试之前请先确认。
@@ -615,7 +615,7 @@ ElysianDB 对跨源页面有以下限制：
 - 不允许使用 `X-Request-Id` 请求头：带 `requestId` 选项的请求无法通过 CORS 预检。在浏览器中跨源调用时，请不要设置 `requestId`。
 - 响应头不会暴露给页面：`health().version` 为 `null`，`error.requestId` 和 `error.retryAfter` 为 `undefined`，`send()` 只能看到 `Content-Type` 等 CORS 安全列表中的响应头，`admin.backup()` 会把文件命名为 `elysiandb-backup.tar.gz`。
 
-`tx.create()` 使用 `crypto.randomUUID()` 生成 ID；在未通过 HTTPS 提供的页面上，则使用 `crypto.getRandomValues()`。
+`tx.create()` 使用 `crypto.getRandomValues()` 生成 ID，在未通过 HTTPS 提供的页面上同样可用。
 
 ## API 参考
 
