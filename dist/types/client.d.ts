@@ -110,6 +110,12 @@ export declare class ElysianDB {
      * Never throws: a server that cannot be reached gives `{ ok: false, status: 0 }`.
      */
     health(options?: RequestOptions): Promise<HealthResult>;
+    /**
+     * Checks that the server can serve requests (`GET /ready`, which never needs credentials). ElysianDB answers
+     * `503` while it starts, stops or has no open storage. Never throws, like `health()`.
+     */
+    ready(options?: RequestOptions): Promise<HealthResult>;
+    private probe;
     /** Sends a request to any route and returns the parsed body. Throws an `ElysianDBError` on failure. */
     request<T = unknown>(method: HttpMethod, path: string, options?: RequestOptions): Promise<T>;
     /** Like `request()`, but also returns the status and headers (`X-Elysian-Cache`, `X-Request-Id`...). */

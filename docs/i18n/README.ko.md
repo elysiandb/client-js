@@ -130,6 +130,12 @@ const { ok, version } = await db.health(); // { ok: true, status: 200, version: 
 
 ElysianDB는 시작이 끝날 때까지 `503`으로 응답합니다. 이때 `health()`는 `{ ok: false, status: 503 }`을 반환합니다.
 
+`ready()`로 서버가 요청을 처리할 수 있는지 확인합니다. 이 메서드도 예외를 던지지 않으며 자격 증명도 필요 없습니다. ElysianDB는 시작 중이거나 중지 중이거나 열린 저장소가 없을 때 `GET /ready`에 `503`으로 응답하며, 이 경로가 없는 이전 버전은 `404`로 응답합니다:
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
 ## 인증
 
 ElysianDB에는 세 가지 인증 모드(`security.authentication.mode`)가 있습니다. 모드에 맞는 자격 증명을 클라이언트에 전달합니다:
@@ -494,6 +500,8 @@ const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
 
+ElysianDB는 가져오기를 1,000개 문서 단위의 배치로 기록합니다. 가져오기 도중 멈추더라도 그 전에 기록된 배치는 기록된 채로 남습니다. `null` 문서는 `400`으로 거부되며, 아무것도 기록되지 않습니다.
+
 계정을 포함한 인스턴스 전체를 백업하고 복원합니다:
 
 ```ts
@@ -579,7 +587,11 @@ controller.abort(); // the call rejects with code "ABORTED"
 
 네트워크 오류나 `429`, `502`, `503`, `504` 응답 후에는 멱등 요청(`GET`, `PUT`, `DELETE`)만 재시도합니다. `create()`, 로그인, 커밋 같은 `POST` 요청과 트랜잭션 작업은 절대 재시도하지 않습니다. 단, Query API(`query()`, `queryCount()`, `db.query()`)는 예외입니다. 읽기만 하며, 부하가 높을 때 ElysianDB가 `503 server busy`로 응답할 수 있기 때문입니다.
 
-ElysianDB는 디스크가 가득 찼을 때(`507`, 재시도하지 않음)나 디스크에 장애가 있을 때(`503`) `Retry-After: 30`과 함께 쓰기를 거부합니다. 이 경우 재시도되는 쓰기는 30초를 기다립니다.
+ElysianDB는 바쁘거나, 중지 중이거나, 디스크에 쓸 수 없을 때 `Retry-After`와 함께 `503`으로 응답합니다. 워커를 너무 오래 기다린 요청은 `503 server busy`와 `Retry-After: 1`을 받고, 종료 중에 들어온 쓰기는 `503 server shutting down`과 `Retry-After: 1`을 받습니다. 두 경우 모두 아무것도 적용되지 않습니다. 디스크에 장애가 있으면 `Retry-After: 30`이 붙습니다.
+
+`507`은 데이터를 저장할 수 없다는 뜻입니다. 디스크가 가득 찼거나(`Retry-After: 30`), 엔티티 타입에 더 이상 문서를 담을 수 없는 경우입니다(`Retry-After` 없음, 해당 문서는 계속 업데이트할 수 있습니다). 이 응답은 절대 재시도하지 않습니다.
+
+서버 제한보다 큰 본문은 `413`으로, 너무 큰 요청 헤더는 `431`로 거부됩니다.
 
 ## 요청 훅과 원시 요청
 
@@ -624,6 +636,7 @@ ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과
 | **클라이언트** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 모든 라우트 |

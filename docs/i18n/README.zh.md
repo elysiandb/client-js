@@ -130,6 +130,12 @@ const { ok, version } = await db.health(); // { ok: true, status: 200, version: 
 
 ElysianDB 在启动完成之前会返回 `503`：此时 `health()` 返回 `{ ok: false, status: 503 }`。
 
+用 `ready()` 检查服务器能否处理请求。它同样从不抛出异常，也不需要凭据。ElysianDB 在启动中、停止中或没有打开的存储时，会对 `GET /ready` 返回 `503`；没有该路由的旧版本会返回 `404`：
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
 ## 身份验证
 
 ElysianDB 有三种身份验证模式（`security.authentication.mode`）。向客户端传入对应的凭据即可：
@@ -494,6 +500,8 @@ const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
 
+ElysianDB 以每批 1,000 个文档的方式写入导入的数据：如果它在导入过程中停止，之前已写入的批次仍保持写入状态。`null` 文档会以 `400` 被拒绝，且不会写入任何内容。
+
 备份和恢复整个实例，包括账户：
 
 ```ts
@@ -579,7 +587,11 @@ controller.abort(); // the call rejects with code "ABORTED"
 
 只有幂等请求（`GET`、`PUT`、`DELETE`）会在网络错误或 `429`、`502`、`503`、`504` 响应之后重试。`POST` 请求（例如 `create()`、登录或提交）以及事务中的操作永远不会重试。Query API（`query()`、`queryCount()` 和 `db.query()`）是例外：它只读取数据，而 ElysianDB 在高负载下可能返回 `503 server busy`。
 
-当磁盘已满（`507`，不会重试）或出现故障（`503`）时，ElysianDB 会拒绝写入，并返回 `Retry-After: 30`：此时重试的写入会等待 30 秒。
+当 ElysianDB 繁忙、正在停止或无法写入磁盘时，会返回 `503` 并附带 `Retry-After`。等待工作线程过久的请求会收到 `503 server busy` 和 `Retry-After: 1`，关闭期间的写入会收到 `503 server shutting down` 和 `Retry-After: 1`：这两种情况下都不会应用任何更改。磁盘故障时返回 `Retry-After: 30`。
+
+`507` 表示数据无法存储：磁盘已满（`Retry-After: 30`），或某个实体类型无法再容纳更多文档（不带 `Retry-After`，其文档仍可更新）。它永远不会重试。
+
+超过服务器限制的请求体会以 `413` 拒绝，过大的请求头会以 `431` 拒绝。
 
 ## 请求钩子与原始请求
 
@@ -624,6 +636,7 @@ ElysianDB 对跨源页面有以下限制：
 | **客户端** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 任意 |

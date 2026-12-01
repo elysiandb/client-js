@@ -36,9 +36,9 @@ export declare class ElysianDBError extends Error {
     get isForbidden(): boolean;
     get isConflict(): boolean;
     get isRateLimited(): boolean;
-    /** `503`: the server is busy, starting, or cannot write to its disk. See `retryAfter`. */
+    /** `503`: the server is busy, starting, stopping, or cannot write to its disk. See `retryAfter`. */
     get isUnavailable(): boolean;
-    /** `507`: the disk of the server is full, writes are refused until space is freed (ElysianDB 0.3.0 and later). */
+    /** `507`: the disk of the server is full, or an entity type cannot hold more documents. Not worth retrying as is. */
     get isStorageFull(): boolean;
     get isValidationError(): boolean;
     get isAbort(): boolean;

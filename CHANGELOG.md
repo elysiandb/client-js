@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `db.ready()` checks that the server can serve requests with `GET /ready`. Like `health()`, it never throws and needs no credentials.
+- Error messages for a `413` (request body too large) and a `431` (request headers too large) without a body.
+
+### Changed
+
+- A `507` without a body is described as "ElysianDB cannot store more data", since ElysianDB also answers `507` when an entity type cannot hold more documents.
+- The README documents the `503` of a busy or stopping server, the two meanings of `507`, the `413` and `431` limits, and how an import is written in batches.
+
 ## 0.4.0 - 2026-11-26
 
 **Breaking: this release replaces the 0.0.x client.** It is a rewrite that covers the whole HTTP API of ElysianDB, and most 0.0.x code keeps working, but failed requests now throw, `count()` returns a number and imports go through the `exports` map: see "Migrating from 0.0.x" in the README.

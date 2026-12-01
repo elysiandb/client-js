@@ -130,6 +130,12 @@ const { ok, version } = await db.health(); // { ok: true, status: 200, version: 
 
 ElysianDB は起動が完了するまで `503` を返します。その間、`health()` は `{ ok: false, status: 503 }` を返します。
 
+サーバーがリクエストを処理できるかどうかは `ready()` で確認できます。このメソッドも例外を投げず、認証情報も必要ありません。ElysianDB は起動中、停止中、またはストレージが開かれていないとき、`GET /ready` に `503` を返します。このルートがない古いバージョンは `404` を返します。
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
 ## 認証
 
 ElysianDB には 3 つの認証モード（`security.authentication.mode`）があります。モードに対応する認証情報をクライアントに渡してください。
@@ -494,6 +500,8 @@ const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
 
+ElysianDB はインポートを 1,000 ドキュメントずつのバッチで書き込みます。インポート中に停止しても、それまでに書き込まれたバッチは書き込まれたまま残ります。`null` のドキュメントは `400` で拒否され、何も書き込まれません。
+
 アカウントを含め、インスタンス全体をバックアップ・リストアできます。
 
 ```ts
@@ -579,7 +587,11 @@ controller.abort(); // the call rejects with code "ABORTED"
 
 リトライされるのは冪等なリクエスト（`GET`、`PUT`、`DELETE`）のみで、ネットワークエラー、または `429`、`502`、`503`、`504` のレスポンスを受けた場合に限られます。`create()`、ログイン、コミットなどの `POST` リクエストや、トランザクション内の操作はリトライされません。ただし Query API（`query()`、`queryCount()`、`db.query()`）は例外です。読み取りしか行わず、ElysianDB は高負荷時に `503 server busy` を返すことがあるためです。
 
-ElysianDB は、ディスクがいっぱいのとき（`507`、リトライされません）や障害が起きているとき（`503`）に、`Retry-After: 30` を付けて書き込みを拒否します。そのため、リトライされる書き込みは 30 秒待つことになります。
+ElysianDB は、高負荷のとき、停止中のとき、またはディスクに書き込めないときに、`Retry-After` を付けて `503` を返します。ワーカーを長く待ちすぎたリクエストには `503 server busy` と `Retry-After: 1` が、シャットダウン中の書き込みには `503 server shutting down` と `Retry-After: 1` が返されます。どちらの場合も何も適用されません。ディスクに障害がある場合は `Retry-After: 30` が付きます。
+
+`507` は、データを保存できないことを意味します。ディスクがいっぱいの場合（`Retry-After: 30`）か、エンティティタイプにこれ以上ドキュメントを格納できない場合（`Retry-After` なし。そのドキュメントは引き続き更新できます）です。このレスポンスはリトライされません。
+
+サーバーの上限を超えるボディは `413` で、大きすぎるリクエストヘッダーは `431` で拒否されます。
 
 ## リクエストフックと生のリクエスト
 
@@ -624,6 +636,7 @@ ElysianDB では、別オリジンのページからできることに次の制�
 | **クライアント** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 任意 |
