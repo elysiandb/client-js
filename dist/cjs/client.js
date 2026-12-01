@@ -100,6 +100,19 @@ class ElysianDB {
         return new transaction_js_1.Transaction(this.http, result.transaction_id);
     }
     /**
+     * The version of the server, read with the credentials of the client from `GET /monitoring/overview`.
+     * Throws an `ElysianDBError` (`isUnauthorized`, `isForbidden`) without admin credentials when authentication is on.
+     */
+    async version(options) {
+        var _a;
+        const overview = await this.http.request("GET", "/monitoring/overview", options);
+        const version = (_a = overview === null || overview === void 0 ? void 0 : overview.instance) === null || _a === void 0 ? void 0 : _a.version;
+        if (typeof version !== "string") {
+            throw new TypeError("ElysianDB: GET /monitoring/overview did not return the version of the server");
+        }
+        return version;
+    }
+    /**
      * Checks that the server is up (`GET /health`, which never needs credentials).
      * Never throws: a server that cannot be reached gives `{ ok: false, status: 0 }`.
      */

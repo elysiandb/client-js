@@ -125,7 +125,7 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 用 `health()` 检查服务器是否正常运行。它从不抛出异常，也不需要凭据：
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 ElysianDB 在启动完成之前会返回 `503`：此时 `health()` 返回 `{ ok: false, status: 503 }`。
@@ -134,6 +134,12 @@ ElysianDB 在启动完成之前会返回 `503`：此时 `health()` 返回 `{ ok:
 
 ```ts
 const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
+`health().version` 来自 `X-Elysian-Version` 响应头，而 ElysianDB 0.5.0 及更高版本只会对已认证的请求发送该响应头，因此在这些版本上它为 `null`。请用 `version()` 读取服务器版本，它使用客户端的凭据（启用认证时为管理员凭据）：
+
+```ts
+const version = await db.version(); // "0.5.0"
 ```
 
 ## 身份验证
@@ -625,7 +631,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB 对跨源页面有以下限制：
 
 - 不允许使用 `X-Request-Id` 请求头：带 `requestId` 选项的请求无法通过 CORS 预检。在浏览器中跨源调用时，请不要设置 `requestId`。
-- 响应头不会暴露给页面：`health().version` 为 `null`，`error.requestId` 和 `error.retryAfter` 为 `undefined`，`send()` 只能看到 `Content-Type` 等 CORS 安全列表中的响应头，`admin.backup()` 会把文件命名为 `elysiandb-backup.tar.gz`。
+- 响应头不会暴露给页面：`health().version` 为 `null`（请使用 `version()`），`error.requestId` 和 `error.retryAfter` 为 `undefined`，`send()` 只能看到 `Content-Type` 等 CORS 安全列表中的响应头，`admin.backup()` 会把文件命名为 `elysiandb-backup.tar.gz`。
 
 `tx.create()` 使用 `crypto.getRandomValues()` 生成 ID，在未通过 HTTPS 提供的页面上同样可用。
 
@@ -637,6 +643,7 @@ ElysianDB 对跨源页面有以下限制：
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
 | `db.ready()` | `GET /ready` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 任意 |

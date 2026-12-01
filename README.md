@@ -123,7 +123,7 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 Check that the server is up with `health()`. It never throws and needs no credentials:
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 ElysianDB answers `503` until it has finished starting: `health()` then returns `{ ok: false, status: 503 }`.
@@ -132,6 +132,12 @@ Check that the server can serve requests with `ready()`, which also never throws
 
 ```ts
 const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
+`health().version` comes from the `X-Elysian-Version` header, which ElysianDB 0.5.0 and later only send to authenticated requests: it is `null` there. Read the version of the server with `version()`, which uses the credentials of the client (admin credentials when authentication is on):
+
+```ts
+const version = await db.version(); // "0.5.0"
 ```
 
 ## Authentication
@@ -623,7 +629,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB limits what a page can do across origins:
 
 - The `X-Request-Id` header is not allowed: a request with the `requestId` option fails its CORS preflight. Leave `requestId` out in browsers that call another origin.
-- Response headers are not exposed: `health().version` is `null`, `error.requestId` and `error.retryAfter` are `undefined`, `send()` only sees CORS-safelisted headers such as `Content-Type`, and `admin.backup()` names the file `elysiandb-backup.tar.gz`.
+- Response headers are not exposed: `health().version` is `null` (use `version()`), `error.requestId` and `error.retryAfter` are `undefined`, `send()` only sees CORS-safelisted headers such as `Content-Type`, and `admin.backup()` names the file `elysiandb-backup.tar.gz`.
 
 `tx.create()` generates IDs with `crypto.getRandomValues()`, which also works on pages that are not served over HTTPS.
 
@@ -635,6 +641,7 @@ ElysianDB limits what a page can do across origins:
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
 | `db.ready()` | `GET /ready` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | any |

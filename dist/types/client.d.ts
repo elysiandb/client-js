@@ -46,7 +46,10 @@ export interface HealthResult {
     ok: boolean;
     /** HTTP status, `0` when the server could not be reached. */
     status: number;
-    /** Version of the server, from the `X-Elysian-Version` header. */
+    /**
+     * Version of the server, from the `X-Elysian-Version` header. ElysianDB 0.5.0 and later only send it to
+     * authenticated requests, so it is `null` there: use `version()` instead.
+     */
     version: string | null;
 }
 /**
@@ -105,6 +108,11 @@ export declare class ElysianDB {
     transaction<R>(fn: (tx: Transaction) => Promise<R>): Promise<R>;
     /** Starts a transaction that you commit or roll back yourself. */
     beginTransaction(options?: RequestOptions): Promise<Transaction>;
+    /**
+     * The version of the server, read with the credentials of the client from `GET /monitoring/overview`.
+     * Throws an `ElysianDBError` (`isUnauthorized`, `isForbidden`) without admin credentials when authentication is on.
+     */
+    version(options?: RequestOptions): Promise<string>;
     /**
      * Checks that the server is up (`GET /health`, which never needs credentials).
      * Never throws: a server that cannot be reached gives `{ ok: false, status: 0 }`.

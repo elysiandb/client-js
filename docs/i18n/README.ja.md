@@ -125,7 +125,7 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 サーバーが起動しているかどうかは `health()` で確認できます。このメソッドは例外を投げず、認証情報も必要ありません。
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 ElysianDB は起動が完了するまで `503` を返します。その間、`health()` は `{ ok: false, status: 503 }` を返します。
@@ -134,6 +134,12 @@ ElysianDB は起動が完了するまで `503` を返します。その間、`he
 
 ```ts
 const { ok } = await db.ready(); // { ok: true, status: 200, version: "..." }
+```
+
+`health().version` は `X-Elysian-Version` ヘッダーから取得されますが、ElysianDB 0.5.0 以降はこのヘッダーを認証済みのリクエストにしか送らないため、これらのバージョンでは `null` になります。サーバーのバージョンは `version()` で取得してください。このメソッドはクライアントの認証情報（認証が有効な場合は管理者の認証情報）を使用します。
+
+```ts
+const version = await db.version(); // "0.5.0"
 ```
 
 ## 認証
@@ -625,7 +631,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB では、別オリジンのページからできることに次の制限があります。
 
 - `X-Request-Id` ヘッダーは許可されていないため、`requestId` オプションを付けたリクエストは CORS のプリフライトで失敗します。別オリジンを呼び出すブラウザでは `requestId` を指定しないでください。
-- レスポンスヘッダーは公開されません。そのため `health().version` は `null`、`error.requestId` と `error.retryAfter` は `undefined` になり、`send()` から参照できるのは `Content-Type` などの CORS セーフリストに含まれるヘッダーだけです。また、`admin.backup()` のファイル名は `elysiandb-backup.tar.gz` になります。
+- レスポンスヘッダーは公開されません。そのため `health().version` は `null`（`version()` を使ってください）、`error.requestId` と `error.retryAfter` は `undefined` になり、`send()` から参照できるのは `Content-Type` などの CORS セーフリストに含まれるヘッダーだけです。また、`admin.backup()` のファイル名は `elysiandb-backup.tar.gz` になります。
 
 `tx.create()` は `crypto.getRandomValues()` で ID を生成します。これは HTTPS で配信されていないページでも動作します。
 
@@ -637,6 +643,7 @@ ElysianDB では、別オリジンのページからできることに次の制�
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
 | `db.ready()` | `GET /ready` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 任意 |

@@ -6,12 +6,14 @@
 
 - `db.ready()` checks that the server can serve requests with `GET /ready`. Like `health()`, it never throws and needs no credentials.
 - Error messages for a `413` (request body too large) and a `431` (request headers too large) without a body.
+- `db.version()` reads the version of the server with the credentials of the client, from `GET /monitoring/overview`. It throws an `ElysianDBError` without the rights to read it.
 
 ### Changed
 
 - `tx.create()` generates the missing IDs as UUID v7 instead of UUID v4, like ElysianDB does for documents created without `id`: they are roughly in creation order, without guarantee. They use `crypto.getRandomValues()`, and `tx.create()` throws a `TypeError` without it, unless the document has an `id`. IDs passed to `tx.create()` are kept as they are.
 - A `507` without a body is described as "ElysianDB cannot store more data", since ElysianDB also answers `507` when an entity type cannot hold more documents.
 - The README documents the `503` of a busy or stopping server, the two meanings of `507`, the `413` and `431` limits, and how an import is written in batches.
+- `health().version` is `null` with ElysianDB 0.5.0 and later, which only send the `X-Elysian-Version` header to authenticated requests: use `db.version()`. The README, the demo and the CI read the version with `db.version()` or `/monitoring/overview`.
 
 ## 0.4.0 - 2026-11-26
 

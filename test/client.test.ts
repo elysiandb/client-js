@@ -116,6 +116,20 @@ describe("authentication", () => {
         });
         assert.deepEqual(await db.ready(), { ok: false, status: 0, version: null });
     });
+
+    it("reads the server version with the credentials of the client", async () => {
+        const { db, calls } = client([json({ instance: { version: "0.5.0" } })], { auth: { token: "t" } });
+        assert.equal(await db.version(), "0.5.0");
+        assert.equal(calls[0].method, "GET");
+        assert.equal(calls[0].url.pathname, "/monitoring/overview");
+        assert.equal(calls[0].headers.authorization, "Bearer t");
+    });
+
+    it("reports missing rights when reading the server version", async () => {
+        const { db } = client([json({ error: "forbidden" }, 403), json({ instance: {} })]);
+        await assert.rejects(db.version(), (error: ElysianDBError) => error.isForbidden);
+        await assert.rejects(db.version(), /did not return the version of the server/);
+    });
 });
 
 describe("entity routes", () => {

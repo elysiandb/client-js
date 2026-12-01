@@ -21,7 +21,7 @@ if (!health.ok) {
     console.error(`ElysianDB is not reachable at ${db.url}`);
     process.exit(1);
 }
-console.log(`Connected to ElysianDB ${health.version} at ${db.url}`);
+console.log(`Connected to ElysianDB ${await db.version()} at ${db.url}`);
 
 const books = db.entity(BOOKS);
 
