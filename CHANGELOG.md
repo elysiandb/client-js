@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `tx.create()` generates the missing IDs as UUID v7 instead of UUID v4, like ElysianDB does for documents created without `id`: they are roughly in creation order, without guarantee. They use `crypto.getRandomValues()`, and `tx.create()` throws a `TypeError` without it, unless the document has an `id`. IDs passed to `tx.create()` are kept as they are.
+
 ## 0.4.0 - 2026-11-26
 
 **Breaking: this release replaces the 0.0.x client.** It is a rewrite that covers the whole HTTP API of ElysianDB, and most 0.0.x code keeps working, but failed requests now throw, `count()` returns a number and imports go through the `exports` map: see "Migrating from 0.0.x" in the README.
