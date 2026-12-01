@@ -375,7 +375,7 @@ const authorId = await db.transaction(async (tx) => {
 `transaction()` fait un commit quand le callback se résout, et renvoie son résultat. Si le callback lève une erreur, elle fait un rollback et relance l'erreur.
 
 - Les opérations sont mises en file d'attente sur le serveur et appliquées au commit, toutes ou aucune. Une erreur de schéma, ou la mise à jour d'un document qui n'existe plus à ce moment-là, fait échouer tout le commit avec une erreur `400`.
-- `tx.create()` renvoie le document avec son `id`, généré par le client s'il est absent, pour que d'autres documents de la transaction puissent pointer dessus (`{ "@entity": "authors", id: author.id }`).
+- `tx.create()` renvoie le document avec son `id`, généré par le client s'il est absent, pour que d'autres documents de la transaction puissent pointer dessus (`{ "@entity": "authors", id: author.id }`). Les identifiants générés sont des UUID v7, comme ceux d'ElysianDB : ils suivent à peu près l'ordre de création, sans garantie.
 - `tx.update()` ne s'applique qu'aux documents déjà stockés : ElysianDB vérifie que le document existe au moment où la mise à jour est mise en file, donc la mise à jour d'un document créé dans la même transaction échoue avec une erreur `400`. Mettez plutôt tous les champs dans `tx.create()`.
 - Les opérations en file d'attente ne peuvent pas être relues avant le commit, ni par ce client ni par un autre.
 - Les opérations et les commits ne sont jamais retentés, pour que rien ne soit mis en file ni appliqué deux fois. ElysianDB ne fait jamais expirer les transactions ouvertes : quand un commit reste sans réponse (erreur réseau, timeout ou annulation), le client fait un rollback de la transaction. Le commit a pu être appliqué s'il a atteint ElysianDB : vérifiez avant de réessayer.
@@ -627,7 +627,7 @@ ElysianDB limite ce qu'une page peut faire entre origines différentes :
 - L'en-tête `X-Request-Id` n'est pas autorisé : une requête avec l'option `requestId` échoue au preflight CORS. N'utilisez pas `requestId` dans un navigateur qui appelle une autre origine.
 - Les en-têtes de réponse ne sont pas exposés : `health().version` vaut `null`, `error.requestId` et `error.retryAfter` valent `undefined`, `send()` ne voit que les en-têtes que CORS autorise d'office, comme `Content-Type`, et `admin.backup()` nomme le fichier `elysiandb-backup.tar.gz`.
 
-`tx.create()` génère les identifiants avec `crypto.randomUUID()`, ou avec `crypto.getRandomValues()` sur les pages qui ne sont pas servies en HTTPS.
+`tx.create()` génère les identifiants avec `crypto.getRandomValues()`, qui fonctionne aussi sur les pages qui ne sont pas servies en HTTPS.
 
 ## Référence de l'API
 

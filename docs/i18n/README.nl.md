@@ -375,7 +375,7 @@ const authorId = await db.transaction(async (tx) => {
 `transaction()` voert een commit uit zodra de callback resolvet en geeft het resultaat ervan terug. Gooit de callback een fout, dan volgt een rollback en wordt de fout opnieuw gegooid.
 
 - Bewerkingen worden op de server in een wachtrij gezet en bij de commit toegepast: alles of niets. Een schemafout, of een update van een document dat op dat moment niet meer bestaat, laat de hele commit mislukken met een `400`-fout.
-- `tx.create()` geeft het document terug met zijn `id`, dat de client genereert als het ontbreekt, zodat andere documenten in de transactie ernaar kunnen linken (`{ "@entity": "authors", id: author.id }`).
+- `tx.create()` geeft het document terug met zijn `id`, dat de client genereert als het ontbreekt, zodat andere documenten in de transactie ernaar kunnen linken (`{ "@entity": "authors", id: author.id }`). Gegenereerde ID's zijn UUID v7, net als die van ElysianDB: ze volgen ongeveer de volgorde van aanmaak, zonder garantie.
 - `tx.update()` werkt alleen op documenten die al zijn opgeslagen: ElysianDB controleert of het document bestaat op het moment dat de update in de wachtrij komt, dus een update van een document dat in dezelfde transactie is aangemaakt mislukt met een `400`-fout. Zet in dat geval alle velden direct in `tx.create()`.
 - Bewerkingen in de wachtrij kunnen vóór de commit niet worden teruggelezen, niet door deze client en ook niet door een andere.
 - Bewerkingen en commits worden nooit opnieuw geprobeerd, zodat niets dubbel in de wachtrij komt of dubbel wordt toegepast. ElysianDB laat open transacties nooit verlopen: krijgt een commit geen antwoord (netwerkfout, time-out of afbreking), dan draait de client de transactie terug. Heeft de commit ElysianDB wel bereikt, dan kan hij toch zijn toegepast: controleer dat dus voordat je het opnieuw probeert.
@@ -627,7 +627,7 @@ ElysianDB beperkt wat een pagina over origins heen kan doen:
 - De header `X-Request-Id` is niet toegestaan: een request met de optie `requestId` zakt voor de CORS-preflight. Laat `requestId` weg in browsers die een andere origin aanroepen.
 - Response-headers worden niet vrijgegeven: `health().version` is `null`, `error.requestId` en `error.retryAfter` zijn `undefined`, `send()` ziet alleen de headers die CORS standaard toestaat, zoals `Content-Type`, en `admin.backup()` noemt het bestand `elysiandb-backup.tar.gz`.
 
-`tx.create()` genereert ID's met `crypto.randomUUID()`, of met `crypto.getRandomValues()` op pagina's die niet via HTTPS worden geserveerd.
+`tx.create()` genereert ID's met `crypto.getRandomValues()`, dat ook werkt op pagina's die niet via HTTPS worden geserveerd.
 
 ## API-referentie
 

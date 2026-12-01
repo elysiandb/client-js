@@ -9,6 +9,7 @@
 
 ### Changed
 
+- `tx.create()` generates the missing IDs as UUID v7 instead of UUID v4, like ElysianDB does for documents created without `id`: they are roughly in creation order, without guarantee. They use `crypto.getRandomValues()`, and `tx.create()` throws a `TypeError` without it, unless the document has an `id`. IDs passed to `tx.create()` are kept as they are.
 - A `507` without a body is described as "ElysianDB cannot store more data", since ElysianDB also answers `507` when an entity type cannot hold more documents.
 - The README documents the `503` of a busy or stopping server, the two meanings of `507`, the `413` and `431` limits, and how an import is written in batches.
 

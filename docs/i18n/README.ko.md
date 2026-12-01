@@ -375,7 +375,7 @@ const authorId = await db.transaction(async (tx) => {
 `transaction()`은 콜백이 resolve되면 커밋하고 그 결과를 반환합니다. 콜백이 예외를 던지면 롤백한 뒤 오류를 다시 던집니다.
 
 - 작업은 서버의 큐에 쌓였다가 커밋 시점에 전부 적용되거나 전혀 적용되지 않습니다. 스키마 오류가 있거나, 그 시점에 더 이상 존재하지 않는 문서를 수정하려 하면 커밋 전체가 `400` 오류로 거부됩니다.
-- `tx.create()`는 `id`가 포함된 문서를 반환하며, `id`가 없으면 클라이언트가 생성합니다. 덕분에 같은 트랜잭션의 다른 문서가 이 문서를 링크할 수 있습니다(`{ "@entity": "authors", id: author.id }`).
+- `tx.create()`는 `id`가 포함된 문서를 반환하며, `id`가 없으면 클라이언트가 생성합니다. 덕분에 같은 트랜잭션의 다른 문서가 이 문서를 링크할 수 있습니다(`{ "@entity": "authors", id: author.id }`). 생성되는 ID는 ElysianDB와 마찬가지로 UUID v7입니다. 대략 생성 순서를 따르지만 보장되지는 않습니다.
 - `tx.update()`는 이미 저장된 문서에만 적용됩니다. ElysianDB는 수정 작업이 큐에 들어갈 때 문서가 존재하는지 확인하므로, 같은 트랜잭션에서 생성한 문서를 수정하면 `400` 오류로 실패합니다. 대신 모든 필드를 `tx.create()`에 넣으세요.
 - 큐에 쌓인 작업은 커밋 전까지 이 클라이언트든 다른 클라이언트든 다시 읽을 수 없습니다.
 - 같은 작업이 두 번 큐에 쌓이거나 적용되지 않도록, 작업과 커밋은 절대 재시도하지 않습니다. ElysianDB는 열린 트랜잭션을 만료시키지 않으므로, 커밋에 응답이 없으면(네트워크 오류, 타임아웃, 중단) 클라이언트가 트랜잭션을 롤백합니다. 커밋이 ElysianDB에 도달했다면 이미 적용되었을 수도 있으니, 다시 시도하기 전에 확인하세요.
@@ -627,7 +627,7 @@ ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과
 - `X-Request-Id` 헤더가 허용되지 않으므로, `requestId` 옵션을 쓴 요청은 CORS 프리플라이트에서 실패합니다. 다른 출처를 호출하는 브라우저에서는 `requestId`를 생략하세요.
 - 응답 헤더가 노출되지 않습니다. `health().version`은 `null`, `error.requestId`와 `error.retryAfter`는 `undefined`가 되고, `send()`는 `Content-Type` 같은 CORS 허용 목록(safelist) 헤더만 볼 수 있으며, `admin.backup()`은 파일 이름을 `elysiandb-backup.tar.gz`로 지정합니다.
 
-`tx.create()`는 `crypto.randomUUID()`로 ID를 생성하며, HTTPS로 제공되지 않는 페이지에서는 `crypto.getRandomValues()`를 사용합니다.
+`tx.create()`는 `crypto.getRandomValues()`로 ID를 생성하며, 이는 HTTPS로 제공되지 않는 페이지에서도 동작합니다.
 
 ## API 레퍼런스
 

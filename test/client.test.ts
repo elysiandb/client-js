@@ -831,8 +831,9 @@ describe("transactions", () => {
         assert.equal(calls.length, 1);
     });
 
-    it("generates UUIDs without randomUUID()", async () => {
+    it("generates UUID v7 IDs from the time and random bytes", async () => {
         const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+        const now = Date.now;
         const filled: number[] = [];
         Object.defineProperty(globalThis, "crypto", {
             value: {
@@ -843,12 +844,43 @@ describe("transactions", () => {
             },
             configurable: true,
         });
+        Date.now = () => 0x018f3c2a1b0e;
         try {
             const { db } = client([json({ transaction_id: "tx10" }), empty(200)]);
             const tx = await db.beginTransaction();
             const document = await tx.create("books", {});
             assert.deepEqual(filled, [16]);
-            assert.equal(document.id, "ffffffff-ffff-4fff-bfff-ffffffffffff", "version 4, RFC 4122 variant");
+            assert.equal(document.id, "018f3c2a-1b0e-7fff-bfff-ffffffffffff", "48-bit time, version 7, RFC 9562 variant");
+        } finally {
+            Date.now = now;
+            Object.defineProperty(globalThis, "crypto", original!);
+        }
+    });
+
+    it("generates distinct UUID v7 IDs that start with the creation time", async () => {
+        const { db } = client([json({ transaction_id: "tx11" }), empty(200), empty(200), empty(200)]);
+        const tx = await db.beginTransaction();
+        const before = Date.now();
+        const ids = [(await tx.create("books", {})).id, (await tx.create("books", {})).id, (await tx.create("books", {})).id];
+        const after = Date.now();
+
+        assert.equal(new Set(ids).size, 3);
+        for (const id of ids) {
+            assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+            const time = parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+            assert.ok(time >= before && time <= after, `${time} is between ${before} and ${after}`);
+        }
+    });
+
+    it("keeps the IDs passed to tx.create()", async () => {
+        const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+        Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+        try {
+            const { db, calls } = client([json({ transaction_id: "tx12" }), empty(200)]);
+            const tx = await db.beginTransaction();
+            assert.equal((await tx.create("books", { id: "mine" })).id, "mine");
+            await assert.rejects(tx.create("books", {}), /crypto\.getRandomValues\(\) is needed/);
+            assert.equal(calls.length, 2);
         } finally {
             Object.defineProperty(globalThis, "crypto", original!);
         }
