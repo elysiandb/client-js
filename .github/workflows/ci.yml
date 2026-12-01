@@ -78,7 +78,7 @@ jobs:
         env:
           ELYSIANDB_VERSION: ${{ matrix.elysiandb }}
         run: |
-          served="$(curl -fsS http://127.0.0.1:18089/health -o /dev/null -D - | tr -d '\r' | awk -F': ' 'tolower($1) == "x-elysian-version" { print $2 }')"
+          served="$(curl -fsS http://127.0.0.1:18089/monitoring/overview | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).instance.version')"
           echo "ElysianDB $served"
           test "$served" = "${ELYSIANDB_VERSION#v}"
       - run: npm ci

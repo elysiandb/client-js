@@ -125,10 +125,16 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 Verifique se o servidor está disponível com `health()`. Esse método nunca lança erro e não precisa de credenciais:
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 O ElysianDB responde `503` até terminar de iniciar: `health()` retorna então `{ ok: false, status: 503 }`.
+
+`health().version` vem do cabeçalho `X-Elysian-Version`, que o ElysianDB, a partir da 0.5.0, só envia para requisições autenticadas: nessas versões, ele é `null`. Leia a versão do servidor com `version()`, que usa as credenciais do cliente (credenciais de admin quando a autenticação está ativada):
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## Autenticação
 
@@ -613,7 +619,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 O ElysianDB limita o que uma página pode fazer entre origens diferentes:
 
 - O cabeçalho `X-Request-Id` não é permitido: uma requisição com a opção `requestId` falha no preflight CORS. Não use `requestId` em navegadores que chamam outra origem.
-- Os cabeçalhos de resposta não são expostos: `health().version` é `null`, `error.requestId` e `error.retryAfter` são `undefined`, `send()` só vê os cabeçalhos da safelist CORS, como `Content-Type`, e `admin.backup()` dá ao arquivo o nome `elysiandb-backup.tar.gz`.
+- Os cabeçalhos de resposta não são expostos: `health().version` é `null` (use `version()`), `error.requestId` e `error.retryAfter` são `undefined`, `send()` só vê os cabeçalhos da safelist CORS, como `Content-Type`, e `admin.backup()` dá ao arquivo o nome `elysiandb-backup.tar.gz`.
 
 `tx.create()` gera os IDs com `crypto.randomUUID()`, ou com `crypto.getRandomValues()` em páginas que não são servidas por HTTPS.
 
@@ -624,6 +630,7 @@ O ElysianDB limita o que uma página pode fazer entre origens diferentes:
 | **Cliente** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | qualquer uma |

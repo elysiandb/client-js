@@ -56,7 +56,10 @@ export interface HealthResult {
     ok: boolean;
     /** HTTP status, `0` when the server could not be reached. */
     status: number;
-    /** Version of the server, from the `X-Elysian-Version` header. */
+    /**
+     * Version of the server, from the `X-Elysian-Version` header. ElysianDB 0.5.0 and later only send it to
+     * authenticated requests, so it is `null` there: use `version()` instead.
+     */
     version: string | null;
 }
 
@@ -170,6 +173,19 @@ export class ElysianDB {
             retries: 0,
         });
         return new Transaction(this.http, result.transaction_id);
+    }
+
+    /**
+     * The version of the server, read with the credentials of the client from `GET /monitoring/overview`.
+     * Throws an `ElysianDBError` (`isUnauthorized`, `isForbidden`) without admin credentials when authentication is on.
+     */
+    async version(options?: RequestOptions): Promise<string> {
+        const overview = await this.http.request<{ instance?: { version?: unknown } }>("GET", "/monitoring/overview", options);
+        const version = overview?.instance?.version;
+        if (typeof version !== "string") {
+            throw new TypeError("ElysianDB: GET /monitoring/overview did not return the version of the server");
+        }
+        return version;
     }
 
     /**

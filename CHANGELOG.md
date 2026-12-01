@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `db.version()` reads the version of the server with the credentials of the client, from `GET /monitoring/overview`. It throws an `ElysianDBError` without the rights to read it.
+
+### Changed
+
+- `health().version` is `null` with ElysianDB 0.5.0 and later, which only send the `X-Elysian-Version` header to authenticated requests: use `db.version()`. The README, the demo and the CI read the version with `db.version()` or `/monitoring/overview`.
+
 ## 0.4.0 - 2026-11-26
 
 **Breaking: this release replaces the 0.0.x client.** It is a rewrite that covers the whole HTTP API of ElysianDB, and most 0.0.x code keeps working, but failed requests now throw, `count()` returns a number and imports go through the `exports` map: see "Migrating from 0.0.x" in the README.

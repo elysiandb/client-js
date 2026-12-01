@@ -125,10 +125,16 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 `health()`로 서버가 동작 중인지 확인합니다. 이 메서드는 예외를 던지지 않으며 자격 증명도 필요 없습니다:
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 ElysianDB는 시작이 끝날 때까지 `503`으로 응답합니다. 이때 `health()`는 `{ ok: false, status: 503 }`을 반환합니다.
+
+`health().version`은 `X-Elysian-Version` 헤더에서 가져오는데, ElysianDB 0.5.0 이상은 이 헤더를 인증된 요청에만 보내므로 이 버전들에서는 `null`입니다. 서버 버전은 `version()`으로 읽습니다. 이 메서드는 클라이언트의 자격 증명(인증이 켜져 있으면 관리자 자격 증명)을 사용합니다:
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## 인증
 
@@ -613,7 +619,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과 같은 제약이 있습니다:
 
 - `X-Request-Id` 헤더가 허용되지 않으므로, `requestId` 옵션을 쓴 요청은 CORS 프리플라이트에서 실패합니다. 다른 출처를 호출하는 브라우저에서는 `requestId`를 생략하세요.
-- 응답 헤더가 노출되지 않습니다. `health().version`은 `null`, `error.requestId`와 `error.retryAfter`는 `undefined`가 되고, `send()`는 `Content-Type` 같은 CORS 허용 목록(safelist) 헤더만 볼 수 있으며, `admin.backup()`은 파일 이름을 `elysiandb-backup.tar.gz`로 지정합니다.
+- 응답 헤더가 노출되지 않습니다. `health().version`은 `null`(`version()`을 사용하세요), `error.requestId`와 `error.retryAfter`는 `undefined`가 되고, `send()`는 `Content-Type` 같은 CORS 허용 목록(safelist) 헤더만 볼 수 있으며, `admin.backup()`은 파일 이름을 `elysiandb-backup.tar.gz`로 지정합니다.
 
 `tx.create()`는 `crypto.randomUUID()`로 ID를 생성하며, HTTPS로 제공되지 않는 페이지에서는 `crypto.getRandomValues()`를 사용합니다.
 
@@ -624,6 +630,7 @@ ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과
 | **클라이언트** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 모든 라우트 |

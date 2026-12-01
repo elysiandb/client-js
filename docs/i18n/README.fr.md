@@ -125,10 +125,16 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 Vérifiez que le serveur répond avec `health()`. Cette méthode ne lève jamais d'erreur et ne demande aucun identifiant :
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
 ```
 
 ElysianDB répond `503` tant qu'il n'a pas fini de démarrer : `health()` renvoie alors `{ ok: false, status: 503 }`.
+
+`health().version` provient de l'en-tête `X-Elysian-Version`, qu'ElysianDB 0.5.0 et les versions suivantes n'envoient qu'aux requêtes authentifiées : elle vaut donc `null` sur ces versions. Lisez la version du serveur avec `version()`, qui utilise les identifiants du client (des identifiants administrateur quand l'authentification est activée) :
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## Authentification
 
@@ -613,7 +619,7 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB limite ce qu'une page peut faire entre origines différentes :
 
 - L'en-tête `X-Request-Id` n'est pas autorisé : une requête avec l'option `requestId` échoue au preflight CORS. N'utilisez pas `requestId` dans un navigateur qui appelle une autre origine.
-- Les en-têtes de réponse ne sont pas exposés : `health().version` vaut `null`, `error.requestId` et `error.retryAfter` valent `undefined`, `send()` ne voit que les en-têtes que CORS autorise d'office, comme `Content-Type`, et `admin.backup()` nomme le fichier `elysiandb-backup.tar.gz`.
+- Les en-têtes de réponse ne sont pas exposés : `health().version` vaut `null` (utilisez `version()`), `error.requestId` et `error.retryAfter` valent `undefined`, `send()` ne voit que les en-têtes que CORS autorise d'office, comme `Content-Type`, et `admin.backup()` nomme le fichier `elysiandb-backup.tar.gz`.
 
 `tx.create()` génère les identifiants avec `crypto.randomUUID()`, ou avec `crypto.getRandomValues()` sur les pages qui ne sont pas servies en HTTPS.
 
@@ -624,6 +630,7 @@ ElysianDB limite ce qu'une page peut faire entre origines différentes :
 | **Client** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | toutes |
