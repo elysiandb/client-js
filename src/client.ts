@@ -56,7 +56,10 @@ export interface HealthResult {
     ok: boolean;
     /** HTTP status, `0` when the server could not be reached. */
     status: number;
-    /** Version of the server, from the `X-Elysian-Version` header. */
+    /**
+     * Version of the server, from the `X-Elysian-Version` header. ElysianDB 0.5.0 and later only send it to
+     * authenticated requests, so it is `null` there: use `version()` instead.
+     */
     version: string | null;
 }
 
@@ -102,6 +105,7 @@ export class ElysianDB {
             onRequest: options.onRequest,
             onResponse: options.onResponse,
             authHeaders: () => this.auth.headers(),
+            onUnauthorized: (authorization) => this.auth.unauthorized(authorization),
         });
         this.auth.attach(this.http);
         this.kv = new KVClient(this.http);
@@ -154,7 +158,6 @@ export class ElysianDB {
             try {
                 await tx.rollback();
             } catch {
-                // The error of `fn` matters more than a failed rollback.
             }
             throw error;
         }
@@ -173,12 +176,37 @@ export class ElysianDB {
     }
 
     /**
+     * The version of the server, read with the credentials of the client from `GET /monitoring/overview`.
+     * Throws an `ElysianDBError` (`isUnauthorized`, `isForbidden`) without admin credentials when authentication is on.
+     */
+    async version(options?: RequestOptions): Promise<string> {
+        const overview = await this.http.request<{ instance?: { version?: unknown } }>("GET", "/monitoring/overview", options);
+        const version = overview?.instance?.version;
+        if (typeof version !== "string") {
+            throw new TypeError("ElysianDB: GET /monitoring/overview did not return the version of the server");
+        }
+        return version;
+    }
+
+    /**
      * Checks that the server is up (`GET /health`, which never needs credentials).
      * Never throws: a server that cannot be reached gives `{ ok: false, status: 0 }`.
      */
-    async health(options?: RequestOptions): Promise<HealthResult> {
+    health(options?: RequestOptions): Promise<HealthResult> {
+        return this.probe("/health", options);
+    }
+
+    /**
+     * Checks that the server can serve requests (`GET /ready`, which never needs credentials). ElysianDB answers
+     * `503` while it starts, stops or has no open storage. Never throws, like `health()`.
+     */
+    ready(options?: RequestOptions): Promise<HealthResult> {
+        return this.probe("/ready", options);
+    }
+
+    private async probe(path: string, options?: RequestOptions): Promise<HealthResult> {
         try {
-            const response = await this.http.send("GET", "/health", { ...options, auth: false });
+            const response = await this.http.send("GET", path, { ...options, auth: false });
             return { ok: true, status: response.status, version: response.headers.get("X-Elysian-Version") };
         } catch (error) {
             const status = (error as { status?: number }).status ?? 0;
@@ -204,7 +232,6 @@ export class ElysianDB {
             try {
                 body = JSON.parse(body);
             } catch {
-                // Not JSON: sent as it is.
             }
         }
 

@@ -1,3 +1,4 @@
+import { ElysianDBError, ElysianDBErrorInit } from "./errors.js";
 export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
 export type QueryValue = string | number | boolean | null | undefined;
 export interface RequestOptions {
@@ -25,6 +26,7 @@ export interface HttpResponse<T> {
 }
 export interface RequestContext {
     method: HttpMethod;
+    /** URL of the request. */
     url: string;
     /** Headers about to be sent. Hooks may change them. */
     headers: Record<string, string>;
@@ -32,6 +34,7 @@ export interface RequestContext {
 }
 export interface ResponseContext {
     method: HttpMethod;
+    /** URL of the request. */
     url: string;
     status: number;
     headers: Headers;
@@ -49,6 +52,7 @@ export interface HttpClientOptions {
     onRequest?: (context: RequestContext) => void | Promise<void>;
     onResponse?: (context: ResponseContext) => void | Promise<void>;
     authHeaders: () => Record<string, string>;
+    onUnauthorized?: (authorization: string | undefined) => void;
 }
 export declare class HttpClient {
     readonly baseUrl: string;
@@ -57,6 +61,11 @@ export declare class HttpClient {
     request<T = unknown>(method: HttpMethod, path: string, options?: RequestOptions): Promise<T>;
     send<T = unknown>(method: HttpMethod, path: string, options?: RequestOptions): Promise<HttpResponse<T>>;
     buildUrl(path: string, query?: RequestOptions["query"]): string;
+    /** @internal */
+    createError(init: ElysianDBErrorInit, hideCause?: boolean): ElysianDBError;
+    private displayUrl;
+    private redact;
+    private redactCause;
     private backoff;
 }
 /**

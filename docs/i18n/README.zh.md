@@ -110,6 +110,8 @@ const db = createClient("http://localhost:8089", {
 const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-secret-token" } });
 ```
 
+请通过 `auth` 传递凭据，不要写在服务器地址中。
+
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `auth` | 无 | 凭据：`{ token }`、`{ username, password }` 或 `{ session }`。参见[身份验证](#身份验证)。 |
@@ -125,10 +127,22 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 用 `health()` 检查服务器是否正常运行。它从不抛出异常，也不需要凭据：
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: null }
 ```
 
 ElysianDB 在启动完成之前会返回 `503`：此时 `health()` 返回 `{ ok: false, status: 503 }`。
+
+用 `ready()` 检查服务器能否处理请求。它同样从不抛出异常，也不需要凭据。ElysianDB 在启动中、停止中或没有打开的存储时，会对 `GET /ready` 返回 `503`；没有该路由的旧版本会返回 `404`：
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: null }
+```
+
+`health().version` 来自 `X-Elysian-Version` 响应头，而 ElysianDB 0.5.0 及更高版本只会对已认证的请求发送该响应头，因此在这些版本上它为 `null`。请用 `version()` 读取服务器版本，它使用客户端的凭据（启用认证时为管理员凭据）：
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## 身份验证
 
@@ -162,13 +176,42 @@ await later.auth.me(); // { username: "admin", role: "admin" }
 | --- | --- |
 | `db.auth.mode` | `"none"`、`"token"`、`"basic"` 或 `"session"` |
 | `db.auth.useToken(token)` / `useBasic(username, password)` / `useSession(id)` | 切换凭据。 |
-| `db.auth.login(username, password)` | 打开会话（`user` 模式）。多次失败后会返回 `429`，并附带 `error.retryAfter`。 |
-| `db.auth.logout()` | 结束会话并清除凭据。 |
+| `db.auth.login(username, password, options)` | 打开会话（`user` 模式）。传入 `{ token: true }` 时，使用[登录令牌](#从其他域名的网站访问)代替 cookie。多次失败后会返回 `429`，并附带 `error.retryAfter`。 |
+| `db.auth.expiresAt` | 登录令牌的过期时间（`Date`），没有令牌时为 `undefined`。 |
+| `db.auth.logout()` | 结束会话并清除凭据，即使它抛出异常也是如此。如果错误消息说明会话已关闭（`the session is closed`，`503` 或 `507`），则表示这一状态未能保存：服务器重启后，该会话可能重新生效，直到过期。一旦服务器可以重新写入，请在它重启之前再次登录，或修改密码。在其他任何 `503`（例如 `server busy`）之后，会话并未关闭：它会一直有效，直到过期或密码被修改。 |
 | `db.auth.me()` | 当前会话的用户。 |
 | `db.auth.clear()` | 不再发送凭据。 |
 | `db.auth.onChange(listener)` | 凭据变化时调用。返回一个取消订阅的函数。 |
 
 > 在 `user` 模式下，部分路由需要管理员权限：键值存储、`admin.*`、`entities.create()`、`setSchema()`、`migrate()` 和 `deleteAll()`。文档相关的路由则按 [ACL](#用户与-acl) 进行权限检查。
+
+### 从其他域名的网站访问
+
+会话 cookie 是 `SameSite=Strict` 的，因此当页面与数据库不在同一域名下时，它无法使用。此时请让 `login()` 获取登录令牌：
+
+```ts
+// page on https://admin.example.com, database on https://db.example.net
+const db = createClient("https://db.example.net");
+
+db.auth.onChange((auth) => {
+  if (auth.mode === "none") showLoginForm();
+});
+
+async function submitLoginForm(username: string, password: string) {
+  await db.auth.login(username, password, { token: true }); // { username: "admin", role: "admin" }
+  db.auth.expiresAt; // Date | undefined
+}
+```
+
+- 需要处于 `user` 模式的 ElysianDB 0.5.0 或更高版本。在更早版本的服务器上，`login()` 会抛出代码为 `UNSUPPORTED` 的错误。
+- 请把页面的源加入 `server.http.cors.allowedOrigins`。不需要 `credentials: "include"`。
+- 除了在自己的机器上，页面和 ElysianDB 都要使用 HTTPS：否则密码和令牌会以明文传输。
+- 不要在管理员输入密码的页面上加载第三方脚本：它们可能读取密码和令牌。
+- 客户端只在内存中保存令牌：重新加载页面后需要重新登录。令牌有效期为 8 小时。
+- 收到 `401` 后，客户端会丢弃令牌并调用 `onChange`，页面即可重新显示登录表单。
+- 多次失败后，`login()` 会收到 `429`：请提示管理员稍等再试。其他域名的页面无法读取需要等待的时间：`error.retryAfter` 为 `undefined`。
+
+> 此功能面向自己输入密码的管理员，绝不可用于网站访客。切勿把密码、令牌或其他机密写进页面代码：任何人都能读到。
 
 ## 文档
 
@@ -224,6 +267,8 @@ await books.updateMany([
 ]);
 ```
 
+只有第一层会合并：嵌套对象会替换已存储的对象，其中缺少的字段会丢失。字段名也不会被当作路径（`"profile.city"`）。要修改某一个嵌套字段，请先读取文档，再把整个对象发送回去：`update(id, { profile: { ...user.profile, city: "Paris" } })`。`migrate()` 接受路径，但它会修改该实体类型的所有文档。带有 `@entity` 键的对象是例外：它们作为链接的文档存储。
+
 更新永远不会创建文档：文档不存在时，`update()` 会抛出 `404` 错误；只要其中有一个文档不存在，`updateMany()` 就什么都不写入。
 
 ### 删除
@@ -244,7 +289,7 @@ await books.count({ filter: { year: { lt: 1970 } } });  // matching documents
 
 实体名称、文档 ID、键、用户名和钩子 ID 都会出现在 URL 路径中，而 ElysianDB 对它们的解码并不一致：需要百分号编码的键或 ID 可能写得进去，却读不回来。因此客户端只接受由字母（`A-Z`、`a-z`）、数字以及 `- _ . ! ~ * ' ( ) : @ $ & + , ; =` 组成的值，其他字符一律抛出 `TypeError`，例如空格、带重音的字母、`/`、`?`、`#` 或 `%`。`create()` 和 `createMany()` 也会以同样的方式检查你传入的 `id`，确保每个文档都能读回。
 
-实体名称的限制更严格：只能包含字母、数字、`_`、`-` 和 `.`，且不能以 `.` 开头。ElysianDB 0.2 曾用实体名称构造存储键和匹配模式，因此 `:` 或 `*` 会波及其他实体；客户端保留了这条规则，以确保名称在所有版本上都有效。由其他客户端以其他名称创建的实体类型，仍可通过 `db.request()` 和 `encodeURIComponent()` 访问。
+实体名称的限制更严格：只能包含字母、数字、`_`、`-` 和 `.`，且不能以 `.` 开头。ElysianDB 0.2 曾用实体名称构造存储键和匹配模式，因此 `:` 或 `*` 会波及其他实体；客户端保留了这条规则，以确保名称在所有版本上都有效。由其他客户端以其他名称创建的实体类型，仍可通过 `db.query({ entity: "café" })` 读取。请勿使用 `encodeURIComponent()`：ElysianDB 不会解码 URL 路径中的实体名称，因此编码后的名称是另一个实体类型。
 
 有些值会被拒绝，原因是 ElysianDB 会把它们路由到别处，或者 `fetch` 会把它们从 URL 中移除：
 
@@ -369,7 +414,7 @@ const authorId = await db.transaction(async (tx) => {
 回调成功完成时，`transaction()` 会提交事务并返回回调的结果。回调抛出异常时，它会回滚事务并重新抛出该错误。
 
 - 操作会在服务器端排队，并在提交时应用，要么全部生效，要么全部不生效。如果出现模式错误，或者要更新的文档在提交时已不存在，整个提交都会以 `400` 错误被拒绝。
-- `tx.create()` 返回带 `id` 的文档（未提供 `id` 时由客户端生成），这样事务中的其他文档就能链接到它（`{ "@entity": "authors", id: author.id }`）。
+- `tx.create()` 返回带 `id` 的文档（未提供 `id` 时由客户端生成），这样事务中的其他文档就能链接到它（`{ "@entity": "authors", id: author.id }`）。生成的 ID 与 ElysianDB 一样是 UUID v7：大致按创建顺序排列，但不作保证。
 - `tx.update()` 只适用于已经存储的文档：ElysianDB 会在更新入队时检查文档是否存在，因此更新同一事务中创建的文档会以 `400` 错误失败。这种情况下，请直接在 `tx.create()` 中写入所有字段。
 - 提交之前，排队中的操作无法被读取，无论是本客户端还是其他客户端。
 - 操作和提交都不会重试，以免有内容被重复入队或重复应用。ElysianDB 不会让未结束的事务过期：如果提交没有收到响应（网络错误、超时或中止），客户端会回滚该事务。不过，如果提交已经到达 ElysianDB，它仍可能已被应用，所以重试之前请先确认。
@@ -445,7 +490,7 @@ await db.users.list();                         // [{ username: "admin", role: "a
 await db.users.get("alice");
 await db.users.changePassword("alice", "another-password");
 await db.users.changeRole("alice", "admin");
-await db.users.delete("alice");
+await db.users.delete("alice");                // throws a 404 error if the user does not exist (ElysianDB 0.5.0 and later)
 ```
 
 ACL 按用户和实体类型授予权限：`create`、`read`、`update`、`delete`，以及针对用户自己拥有的文档（即 `_elysiandb_core_username` 字段为该用户的文档）的 `owning_read`、`owning_update`、`owning_delete`。
@@ -481,7 +526,7 @@ await db.hooks.delete("books", hook.id);
 在 `user` 模式下，这些调用需要管理员权限。
 
 ```ts
-await db.admin.stats();   // { keys_count: 1203, uptime_seconds: 3605, version: "0.4.0", ... } (requires stats.enabled)
+await db.admin.stats();   // { keys_count: 1203, uptime_seconds: 3605, version: "0.5.0", ... } (requires stats.enabled)
 await db.admin.config();  // configuration, secrets redacted
 await db.admin.save();    // flush to disk now
 await db.admin.reset();   // delete every KV key (documents are kept)
@@ -493,6 +538,14 @@ await db.admin.reset();   // delete every KV key (documents are kept)
 const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
+
+当响应被截断时，`export()` 会抛出 `ElysianDBError`（`NETWORK_ERROR`）。请将新的导出结果写入另一个文件，并在导出成功之前保留上一个文件。
+
+如果导出数据中包含某个实体，但它的某个文档只嵌套在另一个文档中，导入不会创建该文档，而是将副本保留在原处。`result.kept_copies` 列出前 100 个副本，`result.kept_copies_total` 给出副本总数（ElysianDB 0.5.0 及更高版本）。
+
+ElysianDB 以每批 1,000 个文档的方式写入导入的数据：如果它在导入过程中停止，之前已写入的批次仍保持写入状态。`null` 文档会以 `400` 被拒绝，且不会写入任何内容。
+
+当导入因错误而停止时，`error.data.warning` 会说明数据是否可能只导入了一部分（ElysianDB 0.5.0 及更高版本）。请先排除原因，然后重新运行导入。
 
 备份和恢复整个实例，包括账户：
 
@@ -553,8 +606,8 @@ try {
 
 | 属性 | 说明 |
 | --- | --- |
-| `code` | `"HTTP_ERROR"`（ElysianDB 返回了 4xx/5xx 或重定向）、`"NETWORK_ERROR"`、`"TIMEOUT"` 或 `"ABORTED"` |
-| `status` | HTTP 状态码，未收到响应时为 `0` |
+| `code` | `"HTTP_ERROR"`（ElysianDB 返回了 4xx/5xx 或重定向）、`"NETWORK_ERROR"`、`"TIMEOUT"`、`"ABORTED"` 或 `"UNSUPPORTED"`（服务器版本过旧，不支持带 `{ token: true }` 的 `login()`） |
+| `status` | HTTP 状态码，未收到完整响应时为 `0` |
 | `message` | 方法、路径、状态码以及 ElysianDB 返回的消息 |
 | `data` | 解析后的响应体 |
 | `validationErrors` | `{ field, message, index?, entity?, id? }[]`，用于被拒绝的写入、批量写入（`index`）和导入 |
@@ -579,7 +632,13 @@ controller.abort(); // the call rejects with code "ABORTED"
 
 只有幂等请求（`GET`、`PUT`、`DELETE`）会在网络错误或 `429`、`502`、`503`、`504` 响应之后重试。`POST` 请求（例如 `create()`、登录或提交）以及事务中的操作永远不会重试。Query API（`query()`、`queryCount()` 和 `db.query()`）是例外：它只读取数据，而 ElysianDB 在高负载下可能返回 `503 server busy`。
 
-当磁盘已满（`507`，不会重试）或出现故障（`503`）时，ElysianDB 会拒绝写入，并返回 `Retry-After: 30`：此时重试的写入会等待 30 秒。
+如果写入请求没有收到完整的响应（网络错误、超时、取消或响应被截断），写入仍可能已经生效：请先重新读取数据，再决定是否重新发送。使用 `retries` 时，如果其他人在两次尝试之间修改或重新创建了该文档，重试的 `PUT` 或 `DELETE` 可能会覆盖或删除其改动。此外，第一次响应丢失而重试的 `DELETE` 即使已经成功，也可能抛出 `404`。
+
+当 ElysianDB 繁忙、正在停止、正在恢复备份或无法写入磁盘时，会返回 `503`。如果是 `503 server busy`，则请求没有执行。收到任何其他 `503` 或 `507` 后，写入仍可能已经生效：请先重新读取数据，再决定是否重新发送。
+
+`507` 表示数据无法存储：磁盘已满（`Retry-After: 30`）、某个实体类型无法再容纳更多文档（其文档仍可更新），或单次写入过大。它永远不会重试。
+
+超过服务器限制的请求体会以 `400 request body too large` 拒绝，过大的请求头会以 `431` 拒绝。位于 ElysianDB 前面的代理可能返回 `413`。
 
 ## 请求钩子与原始请求
 
@@ -593,6 +652,8 @@ const db = createClient(url, {
   },
 });
 ```
+
+传给 `onRequest` 和 `onResponse` 的 `headers` 可能包含凭据：请勿原样写入日志。
 
 用 `request()` 可以调用任意路由；如果还需要状态码和响应头，请使用 `send()`：
 
@@ -613,9 +674,9 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB 对跨源页面有以下限制：
 
 - 不允许使用 `X-Request-Id` 请求头：带 `requestId` 选项的请求无法通过 CORS 预检。在浏览器中跨源调用时，请不要设置 `requestId`。
-- 响应头不会暴露给页面：`health().version` 为 `null`，`error.requestId` 和 `error.retryAfter` 为 `undefined`，`send()` 只能看到 `Content-Type` 等 CORS 安全列表中的响应头，`admin.backup()` 会把文件命名为 `elysiandb-backup.tar.gz`。
+- 响应头不会暴露给页面：`health().version` 为 `null`（请使用 `version()`），`error.requestId` 和 `error.retryAfter` 为 `undefined`，`send()` 只能看到 `Content-Type` 等 CORS 安全列表中的响应头，`admin.backup()` 会把文件命名为 `elysiandb-backup.tar.gz`。
 
-`tx.create()` 使用 `crypto.randomUUID()` 生成 ID；在未通过 HTTPS 提供的页面上，则使用 `crypto.getRandomValues()`。
+`tx.create()` 使用 `crypto.getRandomValues()` 生成 ID，在未通过 HTTPS 提供的页面上同样可用。
 
 ## API 参考
 
@@ -624,6 +685,8 @@ ElysianDB 对跨源页面有以下限制：
 | **客户端** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 任意 |
@@ -669,9 +732,10 @@ ElysianDB 对跨源页面有以下限制：
 
 | 客户端 | ElysianDB | CI 中测试的版本 |
 | --- | --- | --- |
+| 0.5.x | 0.5.x（Rust） | 0.5.0、0.4.0，以及 0.3.0（最后一个 Go 版本） |
 | 0.4.x | 0.4.x（Rust） | 0.4.0，以及 0.3.0（最后一个 Go 版本） |
 
-客户端 0.4 不支持 ElysianDB 0.2.x。客户端的 0.0.x 版本早于这一版本规则。
+客户端 0.5 不支持 ElysianDB 0.2.x。客户端的 0.0.x 版本早于这一版本规则。
 
 ## 从 0.0.x 迁移
 
@@ -704,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-CI 会针对 ElysianDB 0.4.0（使用其已发布镜像中的二进制文件）和 0.3.0（从源码构建）运行这两套测试。
+CI 会针对 ElysianDB 0.5.0 和 0.4.0（使用其已发布镜像中的二进制文件）和 0.3.0（从源码构建）运行这两套测试。
 
-发布时，先在一个 pull request 中设置版本号（`npm version 0.4.1 --no-git-tag-version` 以及 `CHANGELOG.md` 中的条目）并合并，然后在最新的 `main` 分支上运行 `make release`，它会创建并推送标签 `v0.4.1`：随后 Release 工作流会运行 CI，并通过 npm 可信发布（trusted publishing）把包连同来源证明（provenance）一起发布到 npm（不保存任何令牌）。
+发布时，先在一个 pull request 中设置版本号（`npm version 0.5.1 --no-git-tag-version` 以及 `CHANGELOG.md` 中的条目）并合并，然后在最新的 `main` 分支上运行 `make release`，它会创建并推送标签 `v0.5.1`：随后 Release 工作流会运行 CI，并通过 npm 可信发布（trusted publishing）把包连同来源证明（provenance）一起发布到 npm（不保存任何令牌）。
 
 `README.md` 是权威的参考文档：请先修改它，再更新 [`docs/i18n`](./) 中的译文，这些译文不会发布到 npm。`CHANGELOG.md` 只有英文版。
 

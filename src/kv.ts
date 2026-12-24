@@ -82,7 +82,6 @@ export class KVClient {
             ...call,
             query: { keys: keys.join(",") },
         });
-        // Defined rather than assigned, so that a key named `__proto__` is kept as an own property.
         for (const entry of entries ?? []) {
             Object.defineProperty(result, entry.key, { value: entry.value, enumerable: true, writable: true, configurable: true });
         }

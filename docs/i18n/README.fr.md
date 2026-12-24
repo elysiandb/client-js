@@ -110,6 +110,8 @@ const db = createClient("http://localhost:8089", {
 const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-secret-token" } });
 ```
 
+Passez les identifiants avec `auth`, pas dans l'adresse du serveur.
+
 | Option | Défaut | Description |
 | --- | --- | --- |
 | `auth` | aucun | Identifiants : `{ token }`, `{ username, password }` ou `{ session }`. Voir [Authentification](#authentification). |
@@ -125,10 +127,22 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 Vérifiez que le serveur répond avec `health()`. Cette méthode ne lève jamais d'erreur et ne demande aucun identifiant :
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: null }
 ```
 
 ElysianDB répond `503` tant qu'il n'a pas fini de démarrer : `health()` renvoie alors `{ ok: false, status: 503 }`.
+
+Vérifiez que le serveur peut traiter les requêtes avec `ready()`, qui ne lève jamais d'erreur non plus et ne demande aucun identifiant. ElysianDB répond à `GET /ready` par `503` pendant qu'il démarre, s'arrête ou n'a aucun stockage ouvert, et les versions plus anciennes sans cette route répondent `404` :
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: null }
+```
+
+`health().version` provient de l'en-tête `X-Elysian-Version`, qu'ElysianDB 0.5.0 et les versions suivantes n'envoient qu'aux requêtes authentifiées : elle vaut donc `null` sur ces versions. Lisez la version du serveur avec `version()`, qui utilise les identifiants du client (des identifiants administrateur quand l'authentification est activée) :
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## Authentification
 
@@ -162,13 +176,42 @@ Les identifiants peuvent changer à tout moment :
 | --- | --- |
 | `db.auth.mode` | `"none"`, `"token"`, `"basic"` ou `"session"` |
 | `db.auth.useToken(token)` / `useBasic(username, password)` / `useSession(id)` | Change d'identifiants. |
-| `db.auth.login(username, password)` | Ouvre une session (mode `user`). Après des échecs répétés, la réponse est un `429` avec `error.retryAfter`. |
-| `db.auth.logout()` | Ferme la session et efface les identifiants. |
+| `db.auth.login(username, password, options)` | Ouvre une session (mode `user`). Avec `{ token: true }`, utilise un [jeton de connexion](#depuis-un-site-sur-un-autre-domaine) à la place du cookie. Après des échecs répétés, la réponse est un `429` avec `error.retryAfter`. |
+| `db.auth.expiresAt` | Date d'expiration du jeton de connexion (`Date`), `undefined` sans jeton. |
+| `db.auth.logout()` | Ferme la session et efface les identifiants, même quand la méthode lève une erreur. Quand le message d'erreur dit que la session est fermée (`the session is closed`, `503` ou `507`), cela n'a pas pu être enregistré : elle peut redevenir valide après un redémarrage du serveur, jusqu'à son expiration. Dès que le serveur peut de nouveau écrire, reconnectez-vous avant qu'il redémarre, ou changez le mot de passe. Après tout autre `503`, comme `server busy`, la session n'a pas été fermée : elle reste valide jusqu'à son expiration ou jusqu'au changement du mot de passe. |
 | `db.auth.me()` | L'utilisateur de la session en cours. |
 | `db.auth.clear()` | Arrête d'envoyer des identifiants. |
 | `db.auth.onChange(listener)` | Appelé quand les identifiants changent. Renvoie une fonction de désabonnement. |
 
 > En mode `user`, certaines routes exigent un administrateur : le stockage clé–valeur, `admin.*`, `entities.create()`, `setSchema()`, `migrate()` et `deleteAll()`. Les routes des documents sont soumises aux [ACL](#utilisateurs-et-acl).
+
+### Depuis un site sur un autre domaine
+
+Le cookie de session est `SameSite=Strict` : il ne fonctionne donc pas pour une page servie depuis un autre domaine que la base de données. Demandez alors à `login()` un jeton de connexion :
+
+```ts
+// page on https://admin.example.com, database on https://db.example.net
+const db = createClient("https://db.example.net");
+
+db.auth.onChange((auth) => {
+  if (auth.mode === "none") showLoginForm();
+});
+
+async function submitLoginForm(username: string, password: string) {
+  await db.auth.login(username, password, { token: true }); // { username: "admin", role: "admin" }
+  db.auth.expiresAt; // Date | undefined
+}
+```
+
+- Il faut ElysianDB 0.5.0 ou ultérieur en mode `user`. Avec un serveur plus ancien, `login()` lève une erreur de code `UNSUPPORTED`.
+- Ajoutez l'origine de la page à `server.http.cors.allowedOrigins`. `credentials: "include"` n'est pas nécessaire.
+- Utilisez HTTPS pour la page et pour ElysianDB, sauf sur votre propre machine : sinon, le mot de passe et le jeton circulent en clair.
+- Ne chargez aucun script tiers sur la page où l'administrateur saisit son mot de passe : il pourrait lire le mot de passe et le jeton.
+- Le client garde le jeton en mémoire seulement : après un rechargement de la page, il faut se reconnecter. Le jeton dure 8 heures.
+- Après un `401`, le client oublie le jeton et appelle `onChange` : la page peut alors réafficher son formulaire de connexion.
+- Après des échecs répétés, `login()` reçoit un `429` : dites à l'administrateur d'attendre avant de réessayer. Une page sur un autre domaine ne peut pas lire la durée de l'attente : `error.retryAfter` vaut `undefined`.
+
+> C'est destiné à un administrateur qui saisit son propre mot de passe, jamais aux visiteurs d'un site. Ne mettez jamais un mot de passe, un jeton ou un autre secret dans le code d'une page : tout le monde peut le lire.
 
 ## Documents
 
@@ -224,6 +267,8 @@ await books.updateMany([
 ]);
 ```
 
+Seul le premier niveau est fusionné : un objet imbriqué remplace celui qui est stocké, et ses champs absents sont perdus. Les noms de champs ne sont pas non plus des chemins (`"profile.city"`). Pour modifier un seul champ imbriqué, lisez le document et renvoyez l'objet en entier : `update(id, { profile: { ...user.profile, city: "Paris" } })`. `migrate()` accepte les chemins, mais modifie tous les documents du type d'entité. Les objets qui ont une clé `@entity` font exception : ils sont stockés comme documents liés.
+
 Une mise à jour ne crée jamais de document : `update()` lève une erreur `404` quand le document n'existe pas, et `updateMany()` n'écrit rien si l'un d'eux est absent.
 
 ### Supprimer
@@ -244,7 +289,7 @@ await books.count({ filter: { year: { lt: 1970 } } });  // matching documents
 
 Les noms d'entités, les identifiants de documents, les clés, les noms d'utilisateurs et les identifiants de hooks figurent dans le chemin des URL, et ElysianDB ne les décode pas de façon cohérente : une clé ou un identifiant qui doit être encodé en pourcent-encodage pourrait être écrit sans pouvoir être relu. Le client n'accepte que les valeurs composées de lettres (`A-Z`, `a-z`), de chiffres et de `- _ . ! ~ * ' ( ) : @ $ & + , ; =`, et lève une `TypeError` pour tout le reste : espaces, lettres accentuées, `/`, `?`, `#` ou `%`. `create()` et `createMany()` vérifient de la même façon l'`id` que vous passez, pour que chaque document puisse être relu.
 
-Les noms d'entités sont plus stricts : lettres, chiffres, `_`, `-` et `.`, sans `.` au début. ElysianDB 0.2 construisait ses clés de stockage et ses motifs à partir de ces noms, si bien que `:` ou `*` atteignaient d'autres entités, et le client garde cette règle pour que les noms restent valides sur toutes les versions. Les types d'entités créés avec d'autres noms, par un autre client, restent accessibles avec `db.request()` et `encodeURIComponent()`.
+Les noms d'entités sont plus stricts : lettres, chiffres, `_`, `-` et `.`, sans `.` au début. ElysianDB 0.2 construisait ses clés de stockage et ses motifs à partir de ces noms, si bien que `:` ou `*` atteignaient d'autres entités, et le client garde cette règle pour que les noms restent valides sur toutes les versions. Les types d'entités créés avec d'autres noms, par un autre client, restent lisibles avec `db.query({ entity: "café" })`. N'utilisez pas `encodeURIComponent()` : ElysianDB ne décode pas les noms d'entités dans les chemins d'URL, un nom encodé est donc un autre type d'entité.
 
 Certaines valeurs sont refusées parce qu'ElysianDB les route ailleurs, ou parce que `fetch` les retire des URL :
 
@@ -369,7 +414,7 @@ const authorId = await db.transaction(async (tx) => {
 `transaction()` fait un commit quand le callback se résout, et renvoie son résultat. Si le callback lève une erreur, elle fait un rollback et relance l'erreur.
 
 - Les opérations sont mises en file d'attente sur le serveur et appliquées au commit, toutes ou aucune. Une erreur de schéma, ou la mise à jour d'un document qui n'existe plus à ce moment-là, fait échouer tout le commit avec une erreur `400`.
-- `tx.create()` renvoie le document avec son `id`, généré par le client s'il est absent, pour que d'autres documents de la transaction puissent pointer dessus (`{ "@entity": "authors", id: author.id }`).
+- `tx.create()` renvoie le document avec son `id`, généré par le client s'il est absent, pour que d'autres documents de la transaction puissent pointer dessus (`{ "@entity": "authors", id: author.id }`). Les identifiants générés sont des UUID v7, comme ceux d'ElysianDB : ils suivent à peu près l'ordre de création, sans garantie.
 - `tx.update()` ne s'applique qu'aux documents déjà stockés : ElysianDB vérifie que le document existe au moment où la mise à jour est mise en file, donc la mise à jour d'un document créé dans la même transaction échoue avec une erreur `400`. Mettez plutôt tous les champs dans `tx.create()`.
 - Les opérations en file d'attente ne peuvent pas être relues avant le commit, ni par ce client ni par un autre.
 - Les opérations et les commits ne sont jamais retentés, pour que rien ne soit mis en file ni appliqué deux fois. ElysianDB ne fait jamais expirer les transactions ouvertes : quand un commit reste sans réponse (erreur réseau, timeout ou annulation), le client fait un rollback de la transaction. Le commit a pu être appliqué s'il a atteint ElysianDB : vérifiez avant de réessayer.
@@ -445,7 +490,7 @@ await db.users.list();                         // [{ username: "admin", role: "a
 await db.users.get("alice");
 await db.users.changePassword("alice", "another-password");
 await db.users.changeRole("alice", "admin");
-await db.users.delete("alice");
+await db.users.delete("alice");                // throws a 404 error if the user does not exist (ElysianDB 0.5.0 and later)
 ```
 
 Les ACL accordent des permissions par utilisateur et par type d'entité : `create`, `read`, `update`, `delete`, ainsi que `owning_read`, `owning_update` et `owning_delete` pour les documents dont l'utilisateur est propriétaire (leur champ `_elysiandb_core_username`).
@@ -481,7 +526,7 @@ await db.hooks.delete("books", hook.id);
 En mode `user`, ces appels exigent un administrateur.
 
 ```ts
-await db.admin.stats();   // { keys_count: 1203, uptime_seconds: 3605, version: "0.4.0", ... } (requires stats.enabled)
+await db.admin.stats();   // { keys_count: 1203, uptime_seconds: 3605, version: "0.5.0", ... } (requires stats.enabled)
 await db.admin.config();  // configuration, secrets redacted
 await db.admin.save();    // flush to disk now
 await db.admin.reset();   // delete every KV key (documents are kept)
@@ -493,6 +538,14 @@ Exportez et importez les documents (les comptes, les ACL, les schémas et les cl
 const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
+
+`export()` lève une `ElysianDBError` (`NETWORK_ERROR`) quand la réponse est tronquée. Écrivez le nouveau dump dans un autre fichier et conservez le précédent jusqu'à ce que l'export réussisse.
+
+Quand le dump contient une entité mais pas l'un de ses documents, imbriqué dans un autre document, l'import ne crée pas ce document : il garde la copie à sa place. `result.kept_copies` liste les 100 premières copies, et `result.kept_copies_total` les compte toutes (ElysianDB 0.5.0 et versions suivantes).
+
+ElysianDB écrit un import par lots de 1 000 documents : s'il s'arrête pendant un import, les lots écrits avant restent écrits. Un document `null` est refusé avec `400`, et rien n'est écrit.
+
+Quand un import s'arrête sur une erreur, `error.data.warning` vous indique s'il est peut-être partiel (ElysianDB 0.5.0 et versions suivantes). Corrigez la cause, puis relancez l'import.
 
 Sauvegardez et restaurez une instance entière, comptes compris :
 
@@ -553,8 +606,8 @@ try {
 
 | Propriété | Description |
 | --- | --- |
-| `code` | `"HTTP_ERROR"` (ElysianDB a répondu 4xx/5xx, ou par une redirection), `"NETWORK_ERROR"`, `"TIMEOUT"` ou `"ABORTED"` |
-| `status` | Statut HTTP, `0` si aucune réponse n'a été reçue |
+| `code` | `"HTTP_ERROR"` (ElysianDB a répondu 4xx/5xx, ou par une redirection), `"NETWORK_ERROR"`, `"TIMEOUT"`, `"ABORTED"` ou `"UNSUPPORTED"` (serveur trop ancien pour `login()` avec `{ token: true }`) |
+| `status` | Statut HTTP, `0` si aucune réponse complète n'a été reçue |
 | `message` | Méthode, chemin, statut et message d'ElysianDB |
 | `data` | Corps de la réponse, déjà parsé |
 | `validationErrors` | `{ field, message, index?, entity?, id? }[]` pour les écritures refusées, les écritures par lots (`index`) et les imports |
@@ -579,7 +632,13 @@ Les options par appel sont `signal`, `timeout`, `retries`, `requestId` (envoyé 
 
 Seules les requêtes idempotentes (`GET`, `PUT`, `DELETE`) sont retentées, après une erreur réseau ou une réponse `429`, `502`, `503` ou `504`. Les requêtes `POST`, comme `create()`, une connexion ou un commit, ainsi que les opérations d'une transaction, ne sont jamais retentées. L'API Query (`query()`, `queryCount()` et `db.query()`) fait exception : elle ne fait que lire, et ElysianDB peut y répondre par `503 server busy` sous forte charge.
 
-ElysianDB refuse les écritures quand son disque est plein (`507`, sans nouvelle tentative) ou défaillant (`503`), avec `Retry-After: 30` : une écriture retentée attend alors 30 secondes.
+Quand une écriture ne reçoit pas de réponse complète (erreur réseau, timeout, annulation ou réponse tronquée), elle a pu tout de même être appliquée : relisez les données avant de la renvoyer. Avec `retries`, si quelqu'un d'autre modifie ou recrée le document entre deux tentatives, le `PUT` ou le `DELETE` retenté peut écraser ou supprimer son travail, et un `DELETE` dont la première réponse a été perdue peut lever une erreur `404` alors qu'il a réussi.
+
+ElysianDB répond `503` quand il est occupé, en cours d'arrêt, en train de restaurer une sauvegarde ou incapable d'écrire sur son disque. Avec `503 server busy`, la requête n'a pas été exécutée. Après tout autre `503` ou un `507`, une écriture a pu tout de même être appliquée : relisez les données avant de la renvoyer.
+
+`507` signifie que les données ne peuvent pas être stockées : le disque est plein (`Retry-After: 30`), un type d'entité ne peut plus recevoir de documents (ses documents peuvent toujours être mis à jour), ou une écriture est trop volumineuse à elle seule. Cette réponse n'est jamais retentée.
+
+Un corps plus grand que la limite du serveur est refusé avec `400 request body too large`, et des en-têtes de requête trop volumineux avec `431`. Un proxy placé devant ElysianDB peut répondre `413`.
 
 ## Hooks de requête et requêtes brutes
 
@@ -593,6 +652,8 @@ const db = createClient(url, {
   },
 });
 ```
+
+Les `headers` transmis à `onRequest` et `onResponse` peuvent contenir des identifiants : ne les journalisez pas tels quels.
 
 Appelez n'importe quelle route avec `request()`, ou avec `send()` pour obtenir aussi le statut et les en-têtes :
 
@@ -613,9 +674,9 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB limite ce qu'une page peut faire entre origines différentes :
 
 - L'en-tête `X-Request-Id` n'est pas autorisé : une requête avec l'option `requestId` échoue au preflight CORS. N'utilisez pas `requestId` dans un navigateur qui appelle une autre origine.
-- Les en-têtes de réponse ne sont pas exposés : `health().version` vaut `null`, `error.requestId` et `error.retryAfter` valent `undefined`, `send()` ne voit que les en-têtes que CORS autorise d'office, comme `Content-Type`, et `admin.backup()` nomme le fichier `elysiandb-backup.tar.gz`.
+- Les en-têtes de réponse ne sont pas exposés : `health().version` vaut `null` (utilisez `version()`), `error.requestId` et `error.retryAfter` valent `undefined`, `send()` ne voit que les en-têtes que CORS autorise d'office, comme `Content-Type`, et `admin.backup()` nomme le fichier `elysiandb-backup.tar.gz`.
 
-`tx.create()` génère les identifiants avec `crypto.randomUUID()`, ou avec `crypto.getRandomValues()` sur les pages qui ne sont pas servies en HTTPS.
+`tx.create()` génère les identifiants avec `crypto.getRandomValues()`, qui fonctionne aussi sur les pages qui ne sont pas servies en HTTPS.
 
 ## Référence de l'API
 
@@ -624,6 +685,8 @@ ElysianDB limite ce qu'une page peut faire entre origines différentes :
 | **Client** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | toutes |
@@ -669,9 +732,10 @@ Le client suit les versions d'ElysianDB : le client `0.X.y` est conçu pour Elys
 
 | Client | ElysianDB | Testé en CI |
 | --- | --- | --- |
+| 0.5.x | 0.5.x (Rust) | 0.5.0, 0.4.0, et 0.3.0 (la dernière version en Go) |
 | 0.4.x | 0.4.x (Rust) | 0.4.0, et 0.3.0 (la dernière version en Go) |
 
-ElysianDB 0.2.x n'est pas pris en charge par le client 0.4. Les versions 0.0.x du client sont antérieures à ce schéma.
+ElysianDB 0.2.x n'est pas pris en charge par le client 0.5. Les versions 0.0.x du client sont antérieures à ce schéma.
 
 ## Migrer depuis 0.0.x
 
@@ -704,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-La CI lance les deux suites sur ElysianDB 0.4.0, à partir du binaire de son image publiée, et sur 0.3.0, compilé depuis les sources.
+La CI lance les deux suites sur ElysianDB 0.5.0 et 0.4.0, à partir des binaires de leurs images publiées, et sur 0.3.0, compilé depuis les sources.
 
-Pour publier une version, fixez la version dans une pull request (`npm version 0.4.1 --no-git-tag-version` et l'entrée de `CHANGELOG.md`), fusionnez-la, puis lancez `make release` sur une branche `main` à jour, qui crée et pousse le tag `v0.4.1` : le workflow Release lance la CI et publie le paquet sur npm avec provenance, via npm trusted publishing (aucun jeton n'est stocké).
+Pour publier une version, fixez la version dans une pull request (`npm version 0.5.1 --no-git-tag-version` et l'entrée de `CHANGELOG.md`), fusionnez-la, puis lancez `make release` sur une branche `main` à jour, qui crée et pousse le tag `v0.5.1` : le workflow Release lance la CI et publie le paquet sur npm avec provenance, via npm trusted publishing (aucun jeton n'est stocké).
 
 `README.md` est la documentation de référence : modifiez-le d'abord, puis les traductions dans [`docs/i18n`](./), qui ne sont pas publiées sur npm. `CHANGELOG.md` n'existe qu'en anglais.
 

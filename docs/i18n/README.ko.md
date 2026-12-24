@@ -110,6 +110,8 @@ const db = createClient("http://localhost:8089", {
 const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-secret-token" } });
 ```
 
+인증 정보는 서버 주소에 넣지 말고 `auth`로 전달하세요.
+
 | 옵션 | 기본값 | 설명 |
 | --- | --- | --- |
 | `auth` | 없음 | 자격 증명: `{ token }`, `{ username, password }` 또는 `{ session }`. [인증](#인증)을 참고하세요. |
@@ -125,10 +127,22 @@ const db2 = new ElysianDB({ url: "http://localhost:8089", auth: { token: "my-sec
 `health()`로 서버가 동작 중인지 확인합니다. 이 메서드는 예외를 던지지 않으며 자격 증명도 필요 없습니다:
 
 ```ts
-const { ok, version } = await db.health(); // { ok: true, status: 200, version: "0.4.0" }
+const { ok } = await db.health(); // { ok: true, status: 200, version: null }
 ```
 
 ElysianDB는 시작이 끝날 때까지 `503`으로 응답합니다. 이때 `health()`는 `{ ok: false, status: 503 }`을 반환합니다.
+
+`ready()`로 서버가 요청을 처리할 수 있는지 확인합니다. 이 메서드도 예외를 던지지 않으며 자격 증명도 필요 없습니다. ElysianDB는 시작 중이거나 중지 중이거나 열린 저장소가 없을 때 `GET /ready`에 `503`으로 응답하며, 이 경로가 없는 이전 버전은 `404`로 응답합니다:
+
+```ts
+const { ok } = await db.ready(); // { ok: true, status: 200, version: null }
+```
+
+`health().version`은 `X-Elysian-Version` 헤더에서 가져오는데, ElysianDB 0.5.0 이상은 이 헤더를 인증된 요청에만 보내므로 이 버전들에서는 `null`입니다. 서버 버전은 `version()`으로 읽습니다. 이 메서드는 클라이언트의 자격 증명(인증이 켜져 있으면 관리자 자격 증명)을 사용합니다:
+
+```ts
+const version = await db.version(); // "0.5.0"
+```
 
 ## 인증
 
@@ -162,13 +176,42 @@ await later.auth.me(); // { username: "admin", role: "admin" }
 | --- | --- |
 | `db.auth.mode` | `"none"`, `"token"`, `"basic"` 또는 `"session"` |
 | `db.auth.useToken(token)` / `useBasic(username, password)` / `useSession(id)` | 자격 증명을 전환합니다. |
-| `db.auth.login(username, password)` | 세션을 엽니다(`user` 모드). 실패가 반복되면 `error.retryAfter`와 함께 `429`를 받습니다. |
-| `db.auth.logout()` | 세션을 종료하고 자격 증명을 지웁니다. |
+| `db.auth.login(username, password, options)` | 세션을 엽니다(`user` 모드). `{ token: true }`를 지정하면 쿠키 대신 [로그인 토큰](#다른-도메인의-사이트에서-사용하기)을 사용합니다. 실패가 반복되면 `error.retryAfter`와 함께 `429`를 받습니다. |
+| `db.auth.expiresAt` | 로그인 토큰이 만료되는 시각(`Date`)이며, 토큰이 없으면 `undefined`입니다. |
+| `db.auth.logout()` | 세션을 종료하고 자격 증명을 지웁니다. 오류를 던지는 경우에도 마찬가지입니다. 오류 메시지에 세션이 닫혔다고 나오면(`the session is closed`, `503` 또는 `507`) 이를 저장하지 못한 것입니다. 서버를 다시 시작하면 만료될 때까지 세션이 다시 유효해질 수 있습니다. 서버가 다시 쓸 수 있게 되면, 서버가 다시 시작되기 전에 다시 로그인하거나 비밀번호를 변경하세요. `server busy`와 같은 그 밖의 `503` 뒤에는 세션이 닫히지 않은 상태입니다. 만료되거나 비밀번호가 변경될 때까지 계속 유효합니다. |
 | `db.auth.me()` | 현재 세션의 사용자입니다. |
 | `db.auth.clear()` | 자격 증명 전송을 중단합니다. |
 | `db.auth.onChange(listener)` | 자격 증명이 바뀔 때 호출됩니다. 구독 해제 함수를 반환합니다. |
 
 > `user` 모드에서 일부 라우트는 관리자 권한이 필요합니다: 키–값 저장소, `admin.*`, `entities.create()`, `setSchema()`, `migrate()`, `deleteAll()`. 문서 라우트는 [ACL](#사용자와-acl)에 따라 검사됩니다.
+
+### 다른 도메인의 사이트에서 사용하기
+
+세션 쿠키는 `SameSite=Strict`이므로 데이터베이스와 다른 도메인에서 제공되는 페이지에서는 동작하지 않습니다. 이 경우에는 `login()`으로 로그인 토큰을 요청하세요.
+
+```ts
+// page on https://admin.example.com, database on https://db.example.net
+const db = createClient("https://db.example.net");
+
+db.auth.onChange((auth) => {
+  if (auth.mode === "none") showLoginForm();
+});
+
+async function submitLoginForm(username: string, password: string) {
+  await db.auth.login(username, password, { token: true }); // { username: "admin", role: "admin" }
+  db.auth.expiresAt; // Date | undefined
+}
+```
+
+- `user` 모드의 ElysianDB 0.5.0 이상이 필요합니다. 이전 버전 서버에서는 `login()`이 `UNSUPPORTED` 코드의 오류를 던집니다.
+- 페이지 출처를 `server.http.cors.allowedOrigins`에 추가하세요. `credentials: "include"`는 필요 없습니다.
+- 자신의 컴퓨터에서 실행하는 경우를 제외하고 페이지와 ElysianDB 모두 HTTPS를 사용하세요. 그렇지 않으면 비밀번호와 토큰이 암호화되지 않은 채 전송됩니다.
+- 관리자가 비밀번호를 입력하는 페이지에서는 서드파티 스크립트를 불러오지 마세요. 비밀번호와 토큰을 읽을 수 있습니다.
+- 클라이언트는 토큰을 메모리에만 보관합니다. 페이지를 새로 고치면 다시 로그인해야 합니다. 토큰은 8시간 동안 유효합니다.
+- `401`을 받으면 클라이언트는 토큰을 버리고 `onChange`를 호출하므로, 페이지가 로그인 양식을 다시 표시할 수 있습니다.
+- 실패가 반복되면 `login()`은 `429`를 받습니다. 관리자에게 잠시 기다린 후 다시 시도하라고 안내하세요. 다른 도메인의 페이지는 대기 시간을 읽을 수 없으므로 `error.retryAfter`는 `undefined`입니다.
+
+> 이 기능은 자신의 비밀번호를 직접 입력하는 관리자를 위한 것이며, 사이트 방문자를 위한 것이 아닙니다. 비밀번호, 토큰 등 어떤 비밀 정보도 페이지 코드에 넣지 마세요. 누구나 읽을 수 있습니다.
 
 ## 문서
 
@@ -224,6 +267,8 @@ await books.updateMany([
 ]);
 ```
 
+첫 번째 단계만 병합됩니다. 중첩 객체는 저장된 객체를 대체하며, 빠진 필드는 사라집니다. 필드 이름은 경로로 해석되지도 않습니다(`"profile.city"`). 중첩 필드 하나를 변경하려면 문서를 읽은 뒤 객체 전체를 다시 보내세요: `update(id, { profile: { ...user.profile, city: "Paris" } })`. `migrate()`는 경로를 받지만, 해당 엔티티 타입의 모든 문서를 변경합니다. `@entity` 키가 있는 객체는 예외로, 링크된 문서로 저장됩니다.
+
 수정으로 문서가 생성되는 일은 없습니다. 문서가 존재하지 않으면 `update()`는 `404` 오류를 던지고, `updateMany()`는 문서 중 하나라도 없으면 아무것도 쓰지 않습니다.
 
 ### 삭제
@@ -244,7 +289,7 @@ await books.count({ filter: { year: { lt: 1970 } } });  // matching documents
 
 엔티티 이름, 문서 ID, 키, 사용자 이름, 훅 ID는 URL 경로에 들어가는데, ElysianDB는 이를 일관되게 디코딩하지 않습니다. 그래서 퍼센트 인코딩이 필요한 키나 ID는 쓸 수는 있어도 다시 읽지 못할 수 있습니다. 클라이언트는 영문자(`A-Z`, `a-z`), 숫자, `- _ . ! ~ * ' ( ) : @ $ & + , ; =`로만 이루어진 값을 허용하며, 공백, 악센트가 있는 문자, `/`, `?`, `#`, `%` 등 그 밖의 문자가 들어 있으면 `TypeError`를 던집니다. 모든 문서를 다시 읽을 수 있도록 `create()`와 `createMany()`도 전달된 `id`를 같은 방식으로 검사합니다.
 
-엔티티 이름은 더 엄격합니다. 영문자, 숫자, `_`, `-`, `.`만 쓸 수 있으며 `.`로 시작할 수 없습니다. ElysianDB 0.2는 엔티티 이름으로 저장소 키와 패턴을 만들었기 때문에 `:`나 `*`가 들어가면 다른 엔티티에까지 영향을 주었습니다. 클라이언트는 이름이 모든 버전에서 유효하도록 이 규칙을 유지합니다. 다른 클라이언트가 다른 이름으로 만든 엔티티 타입은 `db.request()`와 `encodeURIComponent()`로 계속 접근할 수 있습니다.
+엔티티 이름은 더 엄격합니다. 영문자, 숫자, `_`, `-`, `.`만 쓸 수 있으며 `.`로 시작할 수 없습니다. ElysianDB 0.2는 엔티티 이름으로 저장소 키와 패턴을 만들었기 때문에 `:`나 `*`가 들어가면 다른 엔티티에까지 영향을 주었습니다. 클라이언트는 이름이 모든 버전에서 유효하도록 이 규칙을 유지합니다. 다른 클라이언트가 다른 이름으로 만든 엔티티 타입은 `db.query({ entity: "café" })`로 계속 읽을 수 있습니다. `encodeURIComponent()`는 사용하지 마세요. ElysianDB는 URL 경로의 엔티티 이름을 디코딩하지 않으므로, 인코딩한 이름은 다른 엔티티 타입이 됩니다.
 
 일부 값은 ElysianDB가 다른 라우트로 처리하거나 `fetch`가 URL에서 제거하기 때문에 거부됩니다:
 
@@ -369,7 +414,7 @@ const authorId = await db.transaction(async (tx) => {
 `transaction()`은 콜백이 resolve되면 커밋하고 그 결과를 반환합니다. 콜백이 예외를 던지면 롤백한 뒤 오류를 다시 던집니다.
 
 - 작업은 서버의 큐에 쌓였다가 커밋 시점에 전부 적용되거나 전혀 적용되지 않습니다. 스키마 오류가 있거나, 그 시점에 더 이상 존재하지 않는 문서를 수정하려 하면 커밋 전체가 `400` 오류로 거부됩니다.
-- `tx.create()`는 `id`가 포함된 문서를 반환하며, `id`가 없으면 클라이언트가 생성합니다. 덕분에 같은 트랜잭션의 다른 문서가 이 문서를 링크할 수 있습니다(`{ "@entity": "authors", id: author.id }`).
+- `tx.create()`는 `id`가 포함된 문서를 반환하며, `id`가 없으면 클라이언트가 생성합니다. 덕분에 같은 트랜잭션의 다른 문서가 이 문서를 링크할 수 있습니다(`{ "@entity": "authors", id: author.id }`). 생성되는 ID는 ElysianDB와 마찬가지로 UUID v7입니다. 대략 생성 순서를 따르지만 보장되지는 않습니다.
 - `tx.update()`는 이미 저장된 문서에만 적용됩니다. ElysianDB는 수정 작업이 큐에 들어갈 때 문서가 존재하는지 확인하므로, 같은 트랜잭션에서 생성한 문서를 수정하면 `400` 오류로 실패합니다. 대신 모든 필드를 `tx.create()`에 넣으세요.
 - 큐에 쌓인 작업은 커밋 전까지 이 클라이언트든 다른 클라이언트든 다시 읽을 수 없습니다.
 - 같은 작업이 두 번 큐에 쌓이거나 적용되지 않도록, 작업과 커밋은 절대 재시도하지 않습니다. ElysianDB는 열린 트랜잭션을 만료시키지 않으므로, 커밋에 응답이 없으면(네트워크 오류, 타임아웃, 중단) 클라이언트가 트랜잭션을 롤백합니다. 커밋이 ElysianDB에 도달했다면 이미 적용되었을 수도 있으니, 다시 시도하기 전에 확인하세요.
@@ -445,7 +490,7 @@ await db.users.list();                         // [{ username: "admin", role: "a
 await db.users.get("alice");
 await db.users.changePassword("alice", "another-password");
 await db.users.changeRole("alice", "admin");
-await db.users.delete("alice");
+await db.users.delete("alice");                // throws a 404 error if the user does not exist (ElysianDB 0.5.0 and later)
 ```
 
 ACL은 사용자와 엔티티 타입별로 권한을 부여합니다: `create`, `read`, `update`, `delete`, 그리고 사용자가 소유한 문서(`_elysiandb_core_username` 필드 기준)에 대한 `owning_read`, `owning_update`, `owning_delete`.
@@ -481,7 +526,7 @@ await db.hooks.delete("books", hook.id);
 `user` 모드에서는 다음 호출에 관리자 권한이 필요합니다.
 
 ```ts
-await db.admin.stats();   // { keys_count: 1203, uptime_seconds: 3605, version: "0.4.0", ... } (requires stats.enabled)
+await db.admin.stats();   // { keys_count: 1203, uptime_seconds: 3605, version: "0.5.0", ... } (requires stats.enabled)
 await db.admin.config();  // configuration, secrets redacted
 await db.admin.save();    // flush to disk now
 await db.admin.reset();   // delete every KV key (documents are kept)
@@ -493,6 +538,14 @@ await db.admin.reset();   // delete every KV key (documents are kept)
 const dump = await db.admin.export();      // { books: [...], authors: [...] }
 const result = await db.admin.import(dump); // replaces the documents of each entity in the dump
 ```
+
+응답이 잘린 경우 `export()`는 `ElysianDBError`(`NETWORK_ERROR`)를 던집니다. 새 덤프는 다른 파일에 저장하고, 내보내기가 성공할 때까지 이전 파일을 보관하세요.
+
+덤프에 엔티티가 있지만 그 문서 중 하나가 다른 문서 안에 중첩되어만 있는 경우, 가져오기는 그 문서를 만들지 않고 복사본을 원래 위치에 그대로 둡니다. `result.kept_copies`는 처음 100개의 복사본을 나열하고, `result.kept_copies_total`은 전체 개수를 나타냅니다(ElysianDB 0.5.0 이상).
+
+ElysianDB는 가져오기를 1,000개 문서 단위의 배치로 기록합니다. 가져오기 도중 멈추더라도 그 전에 기록된 배치는 기록된 채로 남습니다. `null` 문서는 `400`으로 거부되며, 아무것도 기록되지 않습니다.
+
+가져오기가 오류로 중단되면 일부만 가져왔을 수 있는지를 `error.data.warning`으로 확인할 수 있습니다(ElysianDB 0.5.0 이상). 원인을 해결한 다음 가져오기를 다시 실행하세요.
 
 계정을 포함한 인스턴스 전체를 백업하고 복원합니다:
 
@@ -553,8 +606,8 @@ try {
 
 | 속성 | 설명 |
 | --- | --- |
-| `code` | `"HTTP_ERROR"`(ElysianDB가 4xx/5xx 또는 리디렉션으로 응답한 경우), `"NETWORK_ERROR"`, `"TIMEOUT"` 또는 `"ABORTED"` |
-| `status` | HTTP 상태 코드. 응답을 받지 못했으면 `0` |
+| `code` | `"HTTP_ERROR"`(ElysianDB가 4xx/5xx 또는 리디렉션으로 응답한 경우), `"NETWORK_ERROR"`, `"TIMEOUT"`, `"ABORTED"` 또는 `"UNSUPPORTED"`(서버가 오래되어 `{ token: true }`를 지정한 `login()`을 지원하지 않는 경우) |
+| `status` | HTTP 상태 코드. 완전한 응답을 받지 못했으면 `0` |
 | `message` | 메서드, 경로, 상태 코드, ElysianDB의 메시지 |
 | `data` | 파싱된 응답 본문 |
 | `validationErrors` | 거부된 쓰기, 일괄 쓰기(`index`), 가져오기에 대한 `{ field, message, index?, entity?, id? }[]` |
@@ -579,7 +632,13 @@ controller.abort(); // the call rejects with code "ABORTED"
 
 네트워크 오류나 `429`, `502`, `503`, `504` 응답 후에는 멱등 요청(`GET`, `PUT`, `DELETE`)만 재시도합니다. `create()`, 로그인, 커밋 같은 `POST` 요청과 트랜잭션 작업은 절대 재시도하지 않습니다. 단, Query API(`query()`, `queryCount()`, `db.query()`)는 예외입니다. 읽기만 하며, 부하가 높을 때 ElysianDB가 `503 server busy`로 응답할 수 있기 때문입니다.
 
-ElysianDB는 디스크가 가득 찼을 때(`507`, 재시도하지 않음)나 디스크에 장애가 있을 때(`503`) `Retry-After: 30`과 함께 쓰기를 거부합니다. 이 경우 재시도되는 쓰기는 30초를 기다립니다.
+쓰기 요청이 완전한 응답을 받지 못한 경우(네트워크 오류, 타임아웃, 취소 또는 잘린 응답)에도 쓰기는 적용되었을 수 있습니다. 다시 보내기 전에 데이터를 다시 읽어 확인하세요. `retries`를 사용할 때 두 시도 사이에 다른 사람이 문서를 변경하거나 다시 만들면, 재시도된 `PUT`이나 `DELETE`가 그 작업을 덮어쓰거나 삭제할 수 있습니다. 또한 첫 번째 응답이 유실되어 재시도된 `DELETE`는 성공했더라도 `404`를 던질 수 있습니다.
+
+ElysianDB는 바쁘거나, 중지 중이거나, 백업을 복원 중이거나, 디스크에 쓸 수 없을 때 `503`으로 응답합니다. `503 server busy`라면 요청은 실행되지 않은 것입니다. 그 밖의 `503`이나 `507` 이후에는 쓰기가 적용되었을 수 있습니다. 다시 보내기 전에 데이터를 다시 읽어 확인하세요.
+
+`507`은 데이터를 저장할 수 없다는 뜻입니다. 디스크가 가득 찼거나(`Retry-After: 30`), 엔티티 타입에 더 이상 문서를 담을 수 없거나(해당 문서는 계속 업데이트할 수 있습니다), 한 번의 쓰기가 너무 큰 경우입니다. 이 응답은 절대 재시도하지 않습니다.
+
+서버 제한보다 큰 본문은 `400 request body too large`로, 너무 큰 요청 헤더는 `431`로 거부됩니다. ElysianDB 앞단의 프록시는 `413`으로 응답할 수 있습니다.
 
 ## 요청 훅과 원시 요청
 
@@ -593,6 +652,8 @@ const db = createClient(url, {
   },
 });
 ```
+
+`onRequest`와 `onResponse`에 전달되는 `headers`에는 인증 정보가 포함될 수 있습니다. 그대로 로그에 남기지 마세요.
 
 `request()`로 어떤 라우트든 호출할 수 있으며, 상태 코드와 헤더까지 받으려면 `send()`를 사용합니다:
 
@@ -613,9 +674,9 @@ headers.get("X-Elysian-Cache"); // "HIT" or "MISS"
 ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과 같은 제약이 있습니다:
 
 - `X-Request-Id` 헤더가 허용되지 않으므로, `requestId` 옵션을 쓴 요청은 CORS 프리플라이트에서 실패합니다. 다른 출처를 호출하는 브라우저에서는 `requestId`를 생략하세요.
-- 응답 헤더가 노출되지 않습니다. `health().version`은 `null`, `error.requestId`와 `error.retryAfter`는 `undefined`가 되고, `send()`는 `Content-Type` 같은 CORS 허용 목록(safelist) 헤더만 볼 수 있으며, `admin.backup()`은 파일 이름을 `elysiandb-backup.tar.gz`로 지정합니다.
+- 응답 헤더가 노출되지 않습니다. `health().version`은 `null`(`version()`을 사용하세요), `error.requestId`와 `error.retryAfter`는 `undefined`가 되고, `send()`는 `Content-Type` 같은 CORS 허용 목록(safelist) 헤더만 볼 수 있으며, `admin.backup()`은 파일 이름을 `elysiandb-backup.tar.gz`로 지정합니다.
 
-`tx.create()`는 `crypto.randomUUID()`로 ID를 생성하며, HTTPS로 제공되지 않는 페이지에서는 `crypto.getRandomValues()`를 사용합니다.
+`tx.create()`는 `crypto.getRandomValues()`로 ID를 생성하며, 이는 HTTPS로 제공되지 않는 페이지에서도 동작합니다.
 
 ## API 레퍼런스
 
@@ -624,6 +685,8 @@ ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과
 | **클라이언트** | |
 | `createClient(url, options)` / `new ElysianDB({ url, ... })` | |
 | `db.health()` | `GET /health` |
+| `db.ready()` | `GET /ready` |
+| `db.version()` | `GET /monitoring/overview` |
 | `db.query(request)` | `POST /api/query` |
 | `db.transaction(fn)` / `db.beginTransaction()` | `POST /api/tx/...` |
 | `db.request(method, path, options)` / `db.send(...)` | 모든 라우트 |
@@ -669,9 +732,10 @@ ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과
 
 | 클라이언트 | ElysianDB | CI 테스트 버전 |
 | --- | --- | --- |
+| 0.5.x | 0.5.x (Rust) | 0.5.0, 0.4.0, 그리고 0.3.0(마지막 Go 버전) |
 | 0.4.x | 0.4.x (Rust) | 0.4.0, 그리고 0.3.0(마지막 Go 버전) |
 
-클라이언트 0.4는 ElysianDB 0.2.x를 지원하지 않습니다. 클라이언트의 0.0.x 릴리스는 이 방식보다 먼저 나왔습니다.
+클라이언트 0.5는 ElysianDB 0.2.x를 지원하지 않습니다. 클라이언트의 0.0.x 릴리스는 이 방식보다 먼저 나왔습니다.
 
 ## 0.0.x에서 마이그레이션
 
@@ -704,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-CI는 게시된 이미지의 바이너리로 실행한 ElysianDB 0.4.0과, 소스에서 빌드한 0.3.0을 대상으로 두 테스트 스위트를 모두 실행합니다.
+CI는 게시된 이미지의 바이너리로 실행한 ElysianDB 0.5.0 및 0.4.0과, 소스에서 빌드한 0.3.0을 대상으로 두 테스트 스위트를 모두 실행합니다.
 
-릴리스하려면 풀 리퀘스트에서 버전을 설정하고(`npm version 0.4.1 --no-git-tag-version`과 `CHANGELOG.md` 항목) 이를 병합한 다음, 최신 상태의 `main`에서 `make release`를 실행합니다. 이 명령이 `v0.4.1` 태그를 만들어 푸시하면, Release 워크플로가 CI를 실행한 뒤 npm trusted publishing을 통해 provenance와 함께 패키지를 npm에 배포합니다(토큰은 저장하지 않습니다).
+릴리스하려면 풀 리퀘스트에서 버전을 설정하고(`npm version 0.5.1 --no-git-tag-version`과 `CHANGELOG.md` 항목) 이를 병합한 다음, 최신 상태의 `main`에서 `make release`를 실행합니다. 이 명령이 `v0.5.1` 태그를 만들어 푸시하면, Release 워크플로가 CI를 실행한 뒤 npm trusted publishing을 통해 provenance와 함께 패키지를 npm에 배포합니다(토큰은 저장하지 않습니다).
 
 `README.md`가 기준 문서입니다. 먼저 이 문서를 수정한 다음 [`docs/i18n`](./)의 번역본을 수정하세요. 번역본은 npm에 배포되지 않습니다. `CHANGELOG.md`는 영어로만 작성합니다.
 
