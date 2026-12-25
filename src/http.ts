@@ -1,4 +1,4 @@
-import { describeErrorBody, ElysianDBError } from "./errors.js";
+import { describeErrorBody, ElysianDBError, ElysianDBErrorInit } from "./errors.js";
 
 export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
 
@@ -31,6 +31,7 @@ export interface HttpResponse<T> {
 
 export interface RequestContext {
     method: HttpMethod;
+    /** URL of the request. */
     url: string;
     /** Headers about to be sent. Hooks may change them. */
     headers: Record<string, string>;
@@ -39,6 +40,7 @@ export interface RequestContext {
 
 export interface ResponseContext {
     method: HttpMethod;
+    /** URL of the request. */
     url: string;
     status: number;
     headers: Headers;
@@ -57,14 +59,19 @@ export interface HttpClientOptions {
     onRequest?: (context: RequestContext) => void | Promise<void>;
     onResponse?: (context: ResponseContext) => void | Promise<void>;
     authHeaders: () => Record<string, string>;
+    onUnauthorized?: (authorization: string | undefined) => void;
 }
 
 const IDEMPOTENT_METHODS = new Set<HttpMethod>(["GET", "HEAD", "PUT", "DELETE"]);
-// ElysianDB treats `POST /api/query` as a read: since 0.3.0 it can answer `503 server busy` with `Retry-After`.
 const READ_ONLY_POSTS = new Set(["/api/query"]);
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_RETRY_DELAY_MS = 30_000;
+const HIDDEN_USERINFO = "***@";
+const UNREADABLE_HINT =
+    ". The browser hides the reason from a page on another origin: ElysianDB may have refused the request, " +
+    "may not allow this page (server.http.cors.allowedOrigins), or may be unreachable";
+const LOGIN_TOKEN = /edbs_[\w.~+/=-]+/g;
 
 const STATUS_HINTS: Record<number, string> = {
     400: "bad request",
@@ -72,10 +79,12 @@ const STATUS_HINTS: Record<number, string> = {
     403: "forbidden",
     404: "not found",
     409: "conflict",
+    413: "request body too large",
     429: "too many requests",
+    431: "request headers too large",
     500: "internal server error",
     503: "service unavailable",
-    507: "insufficient storage, the disk of the server is full",
+    507: "insufficient storage, ElysianDB cannot store more data",
 };
 
 export class HttpClient {
@@ -89,6 +98,7 @@ export class HttpClient {
 
         this.baseUrl = options.url.replace(/\/+$/, "");
         this.options = options;
+        Object.defineProperties(this, { baseUrl: { enumerable: false }, options: { enumerable: false } });
     }
 
     async request<T = unknown>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
@@ -118,7 +128,10 @@ export class HttpClient {
                 ...options.headers,
             };
 
-            await this.options.onRequest?.({ method, url, headers, attempt });
+            await this.options.onRequest?.({ method, url: this.displayUrl(url), headers, attempt });
+
+            const authorization = readAuthorization(headers);
+            const sentLoginToken = authorization?.startsWith("Bearer edbs_");
 
             const controller = new AbortController();
             let timedOut = false;
@@ -130,13 +143,11 @@ export class HttpClient {
             if (options.signal?.aborted) controller.abort();
             options.signal?.addEventListener("abort", onCallerAbort);
 
-            // ElysianDB never redirects on purpose. Following a redirect would replay the request, credentials
-            // included, on another URL: `DELETE /api/books/` is redirected to `DELETE /api/books`, for example.
             const init: RequestInit = { method, headers, body, signal: controller.signal, redirect: "manual" };
             if (this.options.credentials) init.credentials = this.options.credentials;
 
             const started = Date.now();
-            let response: Response;
+            let response: Response | undefined;
             let payload: unknown;
 
             try {
@@ -146,17 +157,18 @@ export class HttpClient {
                     : await readBody(response, "json");
             } catch (cause) {
                 if (timedOut) {
-                    throw new ElysianDBError({
+                    throw this.createError({
                         code: "TIMEOUT",
                         message: `${method} ${path} timed out after ${timeout} ms`,
                         method,
                         url,
                         cause,
-                    });
+                    }, sentLoginToken);
                 }
 
                 if (options.signal?.aborted) {
-                    throw new ElysianDBError({ code: "ABORTED", message: `${method} ${path} was aborted`, method, url, cause });
+                    const message = `${method} ${path} was aborted`;
+                    throw this.createError({ code: "ABORTED", message, method, url, cause }, sentLoginToken);
                 }
 
                 if (canRetry && attempt < retries) {
@@ -165,13 +177,18 @@ export class HttpClient {
                 }
 
                 const reason = cause instanceof Error ? cause.message : String(cause);
-                throw new ElysianDBError({
+                const unreadable = !response && isOnAnotherOrigin(this.baseUrl);
+                const failure = response
+                    ? `received only part of the response from ${this.baseUrl}`
+                    : `${unreadable ? "got no readable answer from" : "could not reach"} ElysianDB at ${this.baseUrl}`;
+                throw this.createError({
                     code: "NETWORK_ERROR",
-                    message: `${method} ${path} could not reach ElysianDB at ${this.baseUrl}: ${reason}`,
+                    message: `${method} ${path} ${failure}: ${reason}${unreadable ? UNREADABLE_HINT : ""}`,
                     method,
                     url,
+                    requestId: response?.headers.get("X-Request-Id") ?? undefined,
                     cause,
-                });
+                }, sentLoginToken);
             } finally {
                 if (timer) clearTimeout(timer);
                 options.signal?.removeEventListener("abort", onCallerAbort);
@@ -179,7 +196,7 @@ export class HttpClient {
 
             await this.options.onResponse?.({
                 method,
-                url,
+                url: this.displayUrl(url),
                 status: response.status,
                 headers: response.headers,
                 durationMs: Date.now() - started,
@@ -190,10 +207,9 @@ export class HttpClient {
                 return { data: payload as T, status: response.status, headers: response.headers };
             }
 
-            // Browsers hide the status and the location of a redirect ("opaqueredirect").
             if (response.type === "opaqueredirect" || REDIRECT_STATUSES.has(response.status)) {
                 const location = response.headers.get("Location");
-                throw new ElysianDBError({
+                throw this.createError({
                     code: "HTTP_ERROR",
                     message: `${method} ${path} was redirected${response.status ? ` (${response.status})` : ""}${
                         location ? ` to ${location}` : ""
@@ -216,7 +232,7 @@ export class HttpClient {
             }
 
             const detail = describeErrorBody(payload) ?? STATUS_HINTS[response.status];
-            throw new ElysianDBError({
+            const error = this.createError({
                 code: "HTTP_ERROR",
                 message: `${method} ${path} failed with status ${response.status}${detail ? `: ${detail}` : ""}`,
                 method,
@@ -226,6 +242,8 @@ export class HttpClient {
                 requestId: response.headers.get("X-Request-Id") ?? undefined,
                 retryAfter,
             });
+            if (response.status === 401 && path.split("?")[0] !== "/metrics") this.options.onUnauthorized?.(authorization);
+            throw error;
         }
     }
 
@@ -245,9 +263,110 @@ export class HttpClient {
         return `${this.baseUrl}${path}${qs ? `?${qs}` : ""}`;
     }
 
+    /** @internal */
+    createError(init: ElysianDBErrorInit, hideCause?: boolean): ElysianDBError {
+        const data = typeof init.data === "string" ? this.redact(init.data) : redactData(init.data);
+
+        return new ElysianDBError({
+            ...init,
+            message: this.redact(init.message),
+            url: this.displayUrl(init.url),
+            data,
+            cause: this.redactCause(init.cause, hideCause),
+        });
+    }
+
+    private displayUrl(url: string): string {
+        return url.startsWith(this.baseUrl)
+            ? plainAddress(this.baseUrl) + url.slice(this.baseUrl.length)
+            : this.redact(url);
+    }
+
+    private redact(text: string): string {
+        let plain = text;
+        for (const address of addressForms(this.baseUrl)) plain = plain.split(address).join(plainAddress(address));
+        return redactTokens(plain.replace(/(https?:[/\\]*|:\/\/|\s\/\/)(?!\*\*\*@)[^\s/\\?#]{0,1000}@/gi, "$1"));
+    }
+
+    private redactCause(cause: unknown, hide?: boolean): unknown {
+        if (cause === undefined || (!hide && plainAddress(this.baseUrl) === this.baseUrl)) return cause;
+
+        const copy = new Error(this.redact(cause instanceof Error ? cause.message : String(cause)));
+        if (cause instanceof Error) copy.name = cause.name;
+
+        const code = errorCode(cause);
+        if (code !== undefined) Object.assign(copy, { code });
+
+        const innerCode = errorCode((cause as { cause?: unknown } | null)?.cause);
+        if (innerCode !== undefined) {
+            Object.assign(copy, { cause: Object.assign(new Error(String(innerCode)), { code: innerCode }) });
+        }
+
+        return copy;
+    }
+
     private backoff(attempt: number): number {
         return Math.min((this.options.retryDelay ?? 300) * 2 ** attempt, MAX_RETRY_DELAY_MS);
     }
+}
+
+function splitAddress(url: string): { start: string; userinfo: string; rest: string } | undefined {
+    if (/^\s*[/\\](?![/\\])/.test(url)) return undefined;
+
+    const match = /^(\s*(?:https?:[/\\]*|[a-z][a-z0-9+.-]*:\/\/|[/\\]{2,})?)([\s\S]*)@([\s\S]*)$/i.exec(url);
+    return match ? { start: match[1], userinfo: match[2], rest: match[3] } : undefined;
+}
+
+function plainAddress(url: string): string {
+    const parts = splitAddress(url);
+    if (!parts) return url;
+    return parts.start + (/[/\\?#]/.test(parts.userinfo) ? HIDDEN_USERINFO : "") + parts.rest;
+}
+
+function addressForms(url: string): string[] {
+    const parts = splitAddress(url);
+    if (!parts) return [];
+
+    const forms = [url, `//${parts.userinfo}@`];
+    try {
+        return [...forms, new URL(url).href.replace(/\/+$/, "")];
+    } catch {
+        return forms;
+    }
+}
+
+function isOnAnotherOrigin(url: string): boolean {
+    const page = (globalThis as { location?: { href: string; origin: string } }).location;
+    if (!page?.origin) return false;
+
+    try {
+        return new URL(url, page.href).origin !== page.origin;
+    } catch {
+        return false;
+    }
+}
+
+function redactTokens(text: string): string {
+    return text.replace(LOGIN_TOKEN, "edbs_***");
+}
+
+function redactData(data: unknown): unknown {
+    if (!data || typeof data !== "object") return data;
+
+    const text = JSON.stringify(data);
+    return text.includes("edbs_") ? JSON.parse(redactTokens(text)) : data;
+}
+
+function readAuthorization(headers: Record<string, string>): string | undefined {
+    const values = Object.keys(headers)
+        .filter((key) => key.toLowerCase() === "authorization")
+        .map((key) => headers[key]);
+    return values.length > 0 ? values.join(", ") : undefined;
+}
+
+function errorCode(error: unknown): string | number | undefined {
+    const code = (error as { code?: unknown } | null | undefined)?.code;
+    return typeof code === "string" || typeof code === "number" ? code : undefined;
 }
 
 function encodeBody(body: unknown): { body?: BodyInit; contentType?: string } {

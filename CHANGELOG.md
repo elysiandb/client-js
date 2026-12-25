@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 - 2026-12-25
+
+### Added
+
+- `db.auth.login(username, password, { token: true })` uses a login token, kept in memory, instead of the session cookie, for a page served from another domain (ElysianDB 0.5.0 and later), with `db.auth.expiresAt` and the `UNSUPPORTED` error code.
+- `ImportResult.kept_copies` and `kept_copies_total`, with the `KeptCopy` type: the nested documents that an import kept inside the document that holds them (ElysianDB 0.5.0 and later).
+- `db.ready()` checks that the server can serve requests with `GET /ready`. Like `health()`, it never throws and needs no credentials.
+- Error messages for a `413` (request body too large) and a `431` (request headers too large) without a body.
+- `db.version()` reads the version of the server with the credentials of the client, from `GET /monitoring/overview`. It throws an `ElysianDBError` without the rights to read it.
+
+### Changed
+
+- `tx.create()` generates the missing IDs as UUID v7 instead of UUID v4, like ElysianDB does for documents created without `id`: they are roughly in creation order, without guarantee. They use `crypto.getRandomValues()`, and `tx.create()` throws a `TypeError` without it, unless the document has an `id`. IDs passed to `tx.create()` are kept as they are.
+- A `507` without a body is described as "ElysianDB cannot store more data", since ElysianDB also answers `507` when an entity type cannot hold more documents.
+- The README documents the `503` and `507` answers, the size limits of a request, how `update()` merges nested objects, and how an import is written in batches.
+- `health().version` is `null` with ElysianDB 0.5.0 and later, which only send the `X-Elysian-Version` header to authenticated requests: use `db.version()`. The README, the demo and the CI read the version with `db.version()` or `/monitoring/overview`.
+
+### Fixed
+
+- `db.admin.export()` throws an `ElysianDBError` (`NETWORK_ERROR`) on a truncated response.
+- The error of a response that stops midway says that only part of the response was received, and carries its `requestId`.
+- In a page on another origin, the error of a request whose answer the browser hides says that the request may have been refused.
+- The README explains how to read entity types with unusual names: `db.query({ entity: "café" })`.
+- Fixing issues.
+
 ## 0.4.0 - 2026-11-26
 
 **Breaking: this release replaces the 0.0.x client.** It is a rewrite that covers the whole HTTP API of ElysianDB, and most 0.0.x code keeps working, but failed requests now throw, `count()` returns a number and imports go through the `exports` map: see "Migrating from 0.0.x" in the README.

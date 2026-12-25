@@ -27,7 +27,10 @@ export declare class UsersClient {
     get(username: string, call?: CallOptions): Promise<User>;
     /** Creates a user (`role` defaults to `user`). Fails with `409` when the username exists. */
     create(user: CreateUserInput, call?: CallOptions): Promise<void>;
-    /** Deletes a user. The default `admin` user and the last admin cannot be deleted. */
+    /**
+     * Deletes a user. The default `admin` user and the last admin cannot be deleted.
+     * Fails with `404` when the user does not exist (ElysianDB 0.5.0 and later).
+     */
     delete(username: string, call?: CallOptions): Promise<void>;
     /** Changes the password of a user (8 characters at least) and ends their other sessions. */
     changePassword(username: string, password: string, call?: CallOptions): Promise<void>;
@@ -87,11 +90,28 @@ export interface Stats {
 }
 /** A dump of `export()` / `import()`: the documents of each entity type. */
 export type Dump = Record<string, Array<Record<string, unknown>>>;
+/** A nested document that an import left inside the document that holds it, instead of a link. */
+export interface KeptCopy {
+    /** Entity and ID of the document that holds the copy. */
+    entity: string;
+    id: string;
+    /** Place of the copy in that document: `authors.2` is the third item of the list `authors`. */
+    field: string;
+    /** Entity and ID of the nested document. */
+    target: {
+        entity: string;
+        id?: string;
+    };
+}
 export interface ImportResult {
     status: string;
     /** Entities of the dump that were not imported (accounts and ACLs). */
     ignored?: string[];
     message?: string;
+    /** The first 100 nested documents kept as copies, absent when there are none (ElysianDB 0.5.0 and later). */
+    kept_copies?: KeptCopy[];
+    /** Number of nested documents kept as copies, absent when there are none (ElysianDB 0.5.0 and later). */
+    kept_copies_total?: number;
 }
 export interface Backup {
     /** The `tar.gz` archive. */
@@ -128,11 +148,19 @@ export declare class AdminClient {
     save(call?: CallOptions): Promise<void>;
     /** Deletes every KV key. Documents and REST API indexes are kept. */
     reset(call?: CallOptions): Promise<void>;
-    /** The documents of every entity type. Accounts, ACLs, schemas and KV keys are left out: use `backup()` for them. */
+    /**
+     * The documents of every entity type. Accounts, ACLs, schemas and KV keys are left out: use `backup()` for them.
+     *
+     * Throws an `ElysianDBError` (`NETWORK_ERROR`) when the response is truncated. Write the new dump to another
+     * file, and keep the previous one until the export succeeds.
+     */
     export(call?: CallOptions): Promise<Dump>;
     /**
      * Replaces the documents of each entity type present in the dump. Nothing is written when one document
      * does not match a manual schema (`400`, with `validationErrors` on the error).
+     *
+     * When the import stops on another error, `data.warning` on the error tells that it may be partial
+     * (ElysianDB 0.5.0 and later).
      */
     import(dump: Dump, call?: CallOptions): Promise<ImportResult>;
     /**

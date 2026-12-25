@@ -54,13 +54,9 @@ class EntityClient {
             received += page.length;
             if (page.length === pageSize)
                 continue;
-            // A short page is the last one, except in `user` mode when an ACL grants `owning_read` but not `read`:
-            // ElysianDB applies it after `limit` and `offset`, so pages can be short, or even empty, before
-            // the end. `count()` applies the same ACL to every document.
             const { filter, search, includes } = listOptions;
             if (received >= (await this.count({ filter, search, includes }, call)))
                 return;
-            // Fetch the rest in one request, since pagination cannot be trusted here.
             const rest = await this.list({ ...listOptions, offset: offset + pageSize }, call);
             for (const item of rest)
                 yield item;
@@ -135,7 +131,8 @@ class EntityClient {
     }
     /**
      * Updates several documents at once: each item holds the `id` of the document and the fields to merge.
-     * Nothing is written if one of the documents does not exist.
+     * Nothing is written if one of the documents does not exist (`404`) or, with ElysianDB 0.5.0 and later,
+     * has no `id` (`400`, with its position from 0 in `data.index` on the error).
      */
     async updateMany(data, call) {
         if (data.length === 0)

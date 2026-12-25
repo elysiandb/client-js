@@ -1,10 +1,4 @@
-# ---------------------------------------------------------
-# ElysianDB JS Client - Makefile
-# ---------------------------------------------------------
-
 PACKAGE_NAME=@elysiandbjs/client
-
-# ----------- COMMANDS ------------------------------------
 
 build:
 	@echo "Building TypeScript project..."
@@ -14,13 +8,9 @@ build:
 test:
 	npm test
 
-# Needs the servers of scripts/start-test-servers.sh
 test-integration:
 	npm run test:integration:local
 
-# Tags the version of package.json on an up-to-date main and pushes the tag:
-# the Release workflow then publishes the package to npm with provenance.
-# The version itself is set in a pull request (npm version x.y.z --no-git-tag-version).
 TAG = v$(shell node -p 'require("./package.json").version')
 
 release:

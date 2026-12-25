@@ -7,8 +7,8 @@ exports.extractValidationErrors = extractValidationErrors;
  * Error thrown by every client method.
  *
  * - `code` tells what failed: `HTTP_ERROR` (ElysianDB answered with a 4xx/5xx status),
- *   `NETWORK_ERROR`, `TIMEOUT` or `ABORTED`.
- * - `status` is the HTTP status, `0` when no response was received.
+ *   `NETWORK_ERROR`, `TIMEOUT`, `ABORTED` or `UNSUPPORTED` (the server is too old for this call).
+ * - `status` is the HTTP status, `0` when no complete response was received.
  * - `data` is the parsed response body, `validationErrors` the field errors of a rejected write.
  */
 class ElysianDBError extends Error {
@@ -42,11 +42,11 @@ class ElysianDBError extends Error {
     get isRateLimited() {
         return this.status === 429;
     }
-    /** `503`: the server is busy, starting, or cannot write to its disk. See `retryAfter`. */
+    /** `503`: the server is busy, starting, stopping, or cannot write to its disk. See `retryAfter`. */
     get isUnavailable() {
         return this.status === 503;
     }
-    /** `507`: the disk of the server is full, writes are refused until space is freed (ElysianDB 0.3.0 and later). */
+    /** `507`: the disk of the server is full, an entity type cannot hold more documents, or a single write is too large. Not worth retrying as is. */
     get isStorageFull() {
         return this.status === 507;
     }

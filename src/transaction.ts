@@ -63,7 +63,6 @@ export class Transaction {
         call?: CallOptions,
     ): Promise<void> {
         this.ensureActive();
-        // Never retried: a retry after a lost answer would queue the operation twice.
         await this.http.request("PUT", this.documentPath(entity, id), { ...call, body: data, retries: 0 });
     }
 
@@ -91,9 +90,6 @@ export class Transaction {
         try {
             await this.http.request("POST", `${this.path()}/commit`, { ...call, retries: 0 });
         } catch (error) {
-            // Without an answer, the commit may not have reached ElysianDB, which never expires transactions.
-            // Rolling back does nothing when the transaction was committed or discarded in the meantime.
-            // It is not awaited: the server may be the reason why the commit got no answer.
             if (error instanceof ElysianDBError && error.code !== "HTTP_ERROR") {
                 this.http
                     .request("POST", `${this.path()}/rollback`, {
@@ -106,7 +102,6 @@ export class Transaction {
             }
             throw error;
         } finally {
-            // ElysianDB discards the transaction whether the commit succeeds or not.
             this.currentState = "committed";
         }
     }
@@ -137,20 +132,22 @@ export class Transaction {
 export type TransactionSession = Transaction;
 
 function randomId(): string {
-    const cryptoApi = (globalThis as {
-        crypto?: { randomUUID?: () => string; getRandomValues?: <A extends Uint8Array>(array: A) => A };
-    }).crypto;
-    if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
-
-    // Browsers only have `randomUUID()` on HTTPS pages, but `getRandomValues()` everywhere.
-    const bytes = new Uint8Array(16);
-    if (typeof cryptoApi?.getRandomValues === "function") {
-        cryptoApi.getRandomValues(bytes);
-    } else {
-        for (let i = 0; i < bytes.length; i++) bytes[i] = (Math.random() * 256) | 0;
+    const cryptoApi = (globalThis as { crypto?: { getRandomValues?: <A extends Uint8Array>(array: A) => A } }).crypto;
+    if (typeof cryptoApi?.getRandomValues !== "function") {
+        throw new TypeError("ElysianDB: crypto.getRandomValues() is needed to generate document IDs, pass an `id`");
     }
 
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    const now = Date.now();
+    const high = Math.floor(now / 2 ** 32);
+    const low = now >>> 0;
+    bytes[0] = (high >>> 8) & 0xff;
+    bytes[1] = high & 0xff;
+    bytes[2] = (low >>> 24) & 0xff;
+    bytes[3] = (low >>> 16) & 0xff;
+    bytes[4] = (low >>> 8) & 0xff;
+    bytes[5] = low & 0xff;
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;

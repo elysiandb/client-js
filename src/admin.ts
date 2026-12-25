@@ -65,12 +65,14 @@ export class UsersClient {
 
     /** Creates a user (`role` defaults to `user`). Fails with `409` when the username exists. */
     async create(user: CreateUserInput, call?: CallOptions): Promise<void> {
-        // A username that cannot be used in a URL path could be created but not managed afterwards.
         segment(user?.username, "username");
         await this.http.request("POST", "/api/security/user", { ...call, body: user });
     }
 
-    /** Deletes a user. The default `admin` user and the last admin cannot be deleted. */
+    /**
+     * Deletes a user. The default `admin` user and the last admin cannot be deleted.
+     * Fails with `404` when the user does not exist (ElysianDB 0.5.0 and later).
+     */
     async delete(username: string, call?: CallOptions): Promise<void> {
         await this.http.request("DELETE", this.userPath(username), call);
     }
@@ -183,11 +185,26 @@ export interface Stats {
 /** A dump of `export()` / `import()`: the documents of each entity type. */
 export type Dump = Record<string, Array<Record<string, unknown>>>;
 
+/** A nested document that an import left inside the document that holds it, instead of a link. */
+export interface KeptCopy {
+    /** Entity and ID of the document that holds the copy. */
+    entity: string;
+    id: string;
+    /** Place of the copy in that document: `authors.2` is the third item of the list `authors`. */
+    field: string;
+    /** Entity and ID of the nested document. */
+    target: { entity: string; id?: string };
+}
+
 export interface ImportResult {
     status: string;
     /** Entities of the dump that were not imported (accounts and ACLs). */
     ignored?: string[];
     message?: string;
+    /** The first 100 nested documents kept as copies, absent when there are none (ElysianDB 0.5.0 and later). */
+    kept_copies?: KeptCopy[];
+    /** Number of nested documents kept as copies, absent when there are none (ElysianDB 0.5.0 and later). */
+    kept_copies_total?: number;
 }
 
 export interface Backup {
@@ -255,14 +272,32 @@ export class AdminClient {
         await this.http.request("POST", "/reset", call);
     }
 
-    /** The documents of every entity type. Accounts, ACLs, schemas and KV keys are left out: use `backup()` for them. */
-    export(call?: CallOptions): Promise<Dump> {
-        return this.http.request<Dump>("GET", "/api/export", call);
+    /**
+     * The documents of every entity type. Accounts, ACLs, schemas and KV keys are left out: use `backup()` for them.
+     *
+     * Throws an `ElysianDBError` (`NETWORK_ERROR`) when the response is truncated. Write the new dump to another
+     * file, and keep the previous one until the export succeeds.
+     */
+    async export(call?: CallOptions): Promise<Dump> {
+        const { data, headers } = await this.http.send<unknown>("GET", "/api/export", call);
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+            throw this.http.createError({
+                code: "NETWORK_ERROR",
+                message: "GET /api/export received a truncated or invalid response: the body is not a complete JSON export",
+                method: "GET",
+                url: this.http.buildUrl("/api/export"),
+                requestId: headers.get("X-Request-Id") ?? undefined,
+            });
+        }
+        return data as Dump;
     }
 
     /**
      * Replaces the documents of each entity type present in the dump. Nothing is written when one document
      * does not match a manual schema (`400`, with `validationErrors` on the error).
+     *
+     * When the import stops on another error, `data.warning` on the error tells that it may be partial
+     * (ElysianDB 0.5.0 and later).
      */
     import(dump: Dump, call?: CallOptions): Promise<ImportResult> {
         return this.http.request<ImportResult>("POST", "/api/import", { ...call, body: dump });

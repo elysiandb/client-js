@@ -62,7 +62,8 @@ export declare class EntityClient<T extends {
     update(id: string, data: UpdateInput<T>, call?: CallOptions): Promise<T>;
     /**
      * Updates several documents at once: each item holds the `id` of the document and the fields to merge.
-     * Nothing is written if one of the documents does not exist.
+     * Nothing is written if one of the documents does not exist (`404`) or, with ElysianDB 0.5.0 and later,
+     * has no `id` (`400`, with its position from 0 in `data.index` on the error).
      */
     updateMany(data: Array<UpdateInput<T> & {
         id: string;

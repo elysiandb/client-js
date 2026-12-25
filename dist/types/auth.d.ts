@@ -16,6 +16,13 @@ export type AuthCredentials = {
     session: string;
 };
 export type AuthMode = "none" | "token" | "basic" | "session";
+export interface LoginOptions {
+    /**
+     * Asks for a login token instead of the session cookie, for a page served from another domain than
+     * the database. Needs ElysianDB 0.5.0 or later.
+     */
+    token?: boolean;
+}
 export declare const SESSION_COOKIE = "edb_session";
 /**
  * Holds the credentials of the client (`db.auth`) and runs the `user` mode session flow.
@@ -35,6 +42,8 @@ export declare class AuthClient {
      * when it was given with `useSession()`. Browsers keep the session cookie themselves: it stays `undefined` there.
      */
     get session(): string | undefined;
+    /** When the login token of `login()` with `{ token: true }` expires, as announced by the server. */
+    get expiresAt(): Date | undefined;
     /** Sends `Authorization: Bearer <token>` (`token` mode). */
     useToken(token: string): void;
     /** Sends `Authorization: Basic ...` (`basic` mode). */
@@ -49,12 +58,26 @@ export declare class AuthClient {
      * Opens a session (`user` mode) and sends it with the next requests.
      * Only admin users can log in. Repeated failures get `429` with `retryAfter` set on the error.
      */
-    login(username: string, password: string): Promise<User>;
-    /** Ends the current session (`user` mode) and clears the credentials of the client. */
+    login(username: string, password: string, options?: LoginOptions): Promise<User>;
+    /**
+     * Ends the current session (`user` mode) and clears the credentials of the client, even when it throws.
+     *
+     * When the error message says `the session is closed` (`503` or `507`, ElysianDB 0.5.0 and later), the server
+     * could not save this: the session may become valid again if the server restarts, until it expires. Do not call
+     * `logout()` again: it would get a `401`. Once the server can write again, log in again before it restarts, or
+     * change the password.
+     *
+     * After any other `503`, such as `server busy`, the session was not closed: it stays valid until it expires or
+     * the password changes.
+     */
     logout(): Promise<void>;
     /** The user of the current session (`user` mode). */
     me(): Promise<User>;
     /** @internal Headers that carry the credentials. */
     headers(): Record<string, string>;
+    /** @internal */
+    unauthorized(authorization: string | undefined): void;
+    private loginForToken;
+    private closeCookieSession;
     private set;
 }

@@ -1,9 +1,5 @@
 name: Release
 
-# Publishes the package to npm, with provenance, when a version tag such as v0.4.0 is pushed.
-# It uses npm trusted publishing (OIDC): the package trusts this workflow in the `npm` environment,
-# so no npm token is stored in the repository.
-
 on:
   push:
     tags: ["v*"]
@@ -22,7 +18,7 @@ jobs:
     environment: npm
     permissions:
       contents: read
-      id-token: write # npm trusted publishing and provenance
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

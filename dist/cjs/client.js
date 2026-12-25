@@ -34,6 +34,7 @@ class ElysianDB {
             onRequest: options.onRequest,
             onResponse: options.onResponse,
             authHeaders: () => this.auth.headers(),
+            onUnauthorized: (authorization) => this.auth.unauthorized(authorization),
         });
         this.auth.attach(this.http);
         this.kv = new kv_js_1.KVClient(this.http);
@@ -83,7 +84,6 @@ class ElysianDB {
                 await tx.rollback();
             }
             catch {
-                // The error of `fn` matters more than a failed rollback.
             }
             throw error;
         }
@@ -100,13 +100,36 @@ class ElysianDB {
         return new transaction_js_1.Transaction(this.http, result.transaction_id);
     }
     /**
+     * The version of the server, read with the credentials of the client from `GET /monitoring/overview`.
+     * Throws an `ElysianDBError` (`isUnauthorized`, `isForbidden`) without admin credentials when authentication is on.
+     */
+    async version(options) {
+        var _a;
+        const overview = await this.http.request("GET", "/monitoring/overview", options);
+        const version = (_a = overview === null || overview === void 0 ? void 0 : overview.instance) === null || _a === void 0 ? void 0 : _a.version;
+        if (typeof version !== "string") {
+            throw new TypeError("ElysianDB: GET /monitoring/overview did not return the version of the server");
+        }
+        return version;
+    }
+    /**
      * Checks that the server is up (`GET /health`, which never needs credentials).
      * Never throws: a server that cannot be reached gives `{ ok: false, status: 0 }`.
      */
-    async health(options) {
+    health(options) {
+        return this.probe("/health", options);
+    }
+    /**
+     * Checks that the server can serve requests (`GET /ready`, which never needs credentials). ElysianDB answers
+     * `503` while it starts, stops or has no open storage. Never throws, like `health()`.
+     */
+    ready(options) {
+        return this.probe("/ready", options);
+    }
+    async probe(path, options) {
         var _a;
         try {
-            const response = await this.http.send("GET", "/health", { ...options, auth: false });
+            const response = await this.http.send("GET", path, { ...options, auth: false });
             return { ok: true, status: response.status, version: response.headers.get("X-Elysian-Version") };
         }
         catch (error) {
@@ -132,7 +155,6 @@ class ElysianDB {
                 body = JSON.parse(body);
             }
             catch {
-                // Not JSON: sent as it is.
             }
         }
         return this.http.request(method, path, {

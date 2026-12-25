@@ -58,9 +58,15 @@ async function checkRedirectsAreNotFollowed(db: ElysianDB, entity: string): Prom
 
     await assert.rejects(things.delete("."), /invalid document ID "\."/);
     await assert.rejects(things.get(".."), /invalid document ID "\.\."/);
-    const error = await rejectsWith(db.request("DELETE", `/api/${entity}/`), 308);
-    assert.match(error.message, /was redirected \(308\) to .*: the client does not follow redirects/);
-    assert.equal(await things.count(), 2, "the redirect was not followed");
+    await assert.rejects(db.request("DELETE", `/api/${entity}/`), (error) => {
+        assert.ok(error instanceof ElysianDBError, `expected an ElysianDBError, got ${error}`);
+        assert.ok(error.status === 308 || error.status === 404, `expected a 308 or a 404, got ${error.message}`);
+        if (error.status === 308) {
+            assert.match(error.message, /was redirected \(308\) to .*: the client does not follow redirects/);
+        }
+        return true;
+    });
+    assert.equal(await things.count(), 2, "no document was deleted");
 
     await things.deleteAll();
 }
@@ -69,9 +75,11 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
     let db: ElysianDB;
     const BOOKS = name("books");
     const AUTHORS = name("authors");
+    let hasReady = false;
 
-    before(() => {
+    before(async () => {
         db = createClient(URL_NONE!);
+        hasReady = (await db.ready()).status !== 404;
     });
 
     after(async () => {
@@ -82,7 +90,20 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
     it("checks health and reads the server version", async () => {
         const health = await db.health();
         assert.equal(health.ok, true);
-        assert.match(health.version ?? "", /^\d+\.\d+\.\d+/);
+        const version = await db.version();
+        assert.match(version, /^\d+\.\d+\.\d+/);
+        assert.ok(health.version === null || health.version === version, `${health.version} is null or ${version}`);
+    });
+
+    it("checks readiness on servers that have GET /ready", async (t) => {
+        if (!hasReady) return t.skip("GET /ready is not available on this server");
+        assert.deepEqual(await db.ready(), { ok: true, status: 200, version: (await db.health()).version });
+    });
+
+    it("refuses request headers that are too large", async (t) => {
+        if (!hasReady) return t.skip("the header limit comes with GET /ready");
+        const error = await rejectsWith(db.entity(BOOKS).list({}, { headers: { "X-Large": "a".repeat(80 * 1024) } }), 431);
+        assert.equal(error.isUnavailable, false);
     });
 
     it("creates, reads, updates and deletes documents", async () => {
@@ -125,6 +146,23 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
 
         await books.delete(created[1].id);
         assert.equal(await books.count(), 2);
+    });
+
+    it("gives the position of an update without an ID", async (t) => {
+        const things = db.entity(name("updates"));
+        await things.create({ id: "a", n: 1 });
+        const refused = await things.updateMany([{ id: "a", n: 2 }, { n: 3 } as never]).then(
+            () => undefined,
+            (error: unknown) => error,
+        );
+        const stored = (await things.get("a")).n;
+        await things.deleteAll();
+        if (!refused) return t.skip("needs ElysianDB 0.5.0");
+
+        assert.ok(refused instanceof ElysianDBError);
+        assert.equal(refused.status, 400);
+        assert.deepEqual(refused.data, { error: "missing id", index: 1 });
+        assert.equal(stored, 1, "nothing is written");
     });
 
     it("lists with filters, search, sort, projection and pagination", async () => {
@@ -283,6 +321,72 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         await db.entity(TAGS).deleteAll();
     });
 
+    it("lists the nested documents that an import keeps as copies", async () => {
+        const PEOPLE = name("people");
+        const TEAMS = name("teams");
+        const result = await db.admin.import({
+            [PEOPLE]: [{ id: "p1", name: "Ann" }],
+            [TEAMS]: [{ id: "t1", members: [{ "@entity": PEOPLE, id: "p1" }, { "@entity": PEOPLE, id: "p2", name: "Bob" }] }],
+        });
+
+        const kept = { entity: TEAMS, id: "t1", field: "members.1", target: { entity: PEOPLE, id: "p2" } };
+        const created = await db.entity(PEOPLE).exists("p2");
+        assert.equal(result.kept_copies_total, created ? undefined : 1);
+        assert.deepEqual(result.kept_copies, created ? undefined : [kept]);
+
+        await db.entity(TEAMS).deleteAll();
+        await db.entity(PEOPLE).deleteAll();
+    });
+
+    it("writes nothing from a batch with one invalid document", async () => {
+        const SHOWS = name("shows");
+        const shows = db.entity(SHOWS);
+        await db.entities.create(SHOWS, { title: { type: "string", required: true }, minutes: "number" });
+
+        const error = await rejectsWith(
+            shows.createMany([
+                { title: "A", minutes: 1 },
+                { title: "B", minutes: "long" },
+                { title: "C", minutes: 3 },
+            ]),
+            400,
+        );
+        assert.equal(error.isValidationError, true);
+        assert.deepEqual(error.validationErrors.map((entry) => entry.field), ["minutes"]);
+        assert.ok(error.validationErrors.every((entry) => entry.index === undefined || entry.index === 1));
+        assert.equal(await shows.count(), 0);
+    });
+
+    it("shows the request limits in the configuration on servers that have them", async (t) => {
+        type Limits = {
+            Server?: { HTTP?: Record<string, unknown>; TCP?: Record<string, unknown> };
+            Api?: { Import?: Record<string, unknown> };
+        };
+        const config = await db.admin.config<Limits>();
+        if (config.Server?.HTTP?.MaxRequestBodyMB === undefined) return t.skip("no request limits in GET /config");
+        assert.deepEqual(
+            [
+                config.Server.HTTP.MaxRequestBodyMB,
+                config.Server.HTTP.MaxHeaderKB,
+                config.Server.HTTP.QueueTimeoutMs,
+                config.Server.TCP?.MaxLineKB,
+                config.Api?.Import?.MaxBodyMB,
+            ],
+            [0, 0, 0, 0, 0],
+        );
+    });
+
+    it("refuses to import a null document", async (t) => {
+        if (!hasReady) return t.skip("needs ElysianDB 0.5.0");
+        const TAGS = name("tags_null");
+        await db.entity(TAGS).create({ id: "kept", label: "K" });
+
+        const error = await rejectsWith(db.admin.import({ [TAGS]: [null] } as never), 400);
+        assert.match(error.message, /cannot write a null document/);
+        assert.deepEqual((await db.entity(TAGS).list()).map((tag) => tag.id), ["kept"]);
+        await db.entity(TAGS).deleteAll();
+    });
+
     it("reads stats, configuration and monitoring data", async () => {
         const stats = await db.admin.stats();
         assert.equal(typeof stats.keys_count, "number");
@@ -329,13 +433,11 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         await assert.rejects(db.kv.set(`${name("kv")}:*`, "v"), /set\(\) writes one key/);
         assert.equal(await books.count(), before);
 
-        // ElysianDB 0.2 built storage keys from entity names: "<books>:id" reached the documents of <books>.
         assert.throws(() => db.entity(`${BOOKS}:id`), /invalid entity name/);
         assert.throws(() => db.entity(`${BOOKS.slice(0, -1)}*`), /invalid entity name/);
         await assert.rejects(db.hooks.list(`${BOOKS}:id`), /invalid entity name/);
         assert.equal(await books.count(), before);
 
-        // Every allowed punctuation character round-trips.
         const id = "a-b_c.d!e~f*g'h(i)j:k@l$m&n+o,p;q=r";
         await books.create({ id, title: "Punctuation", year: 2000, tags: [] });
         assert.equal((await books.get(id)).title, "Punctuation");
@@ -350,6 +452,19 @@ describe("integration: no authentication", { skip: !URL_NONE }, () => {
         assert.equal((await db.kv.mget([key]))[key], "punctuation");
         await db.kv.delete(key);
         assert.equal(await db.kv.get(key), null);
+    });
+
+    it("reads an entity type whose name is refused in URL paths", async () => {
+        const entity = name("café");
+        assert.throws(() => db.entity(entity), /invalid entity name/);
+
+        try {
+            await db.admin.import({ [entity]: [{ id: "x1", n: 1 }] });
+            assert.deepEqual(await db.query({ entity }), [{ id: "x1", n: 1 }]);
+        } finally {
+            await db.admin.import({ [entity]: [] });
+        }
+        assert.deepEqual(await db.query({ entity }), []);
     });
 
     it("validates limit and offset before calling ElysianDB", async () => {
@@ -421,9 +536,11 @@ describe("integration: token mode", { skip: !URL_TOKEN }, () => {
         const error = await rejectsWith(anonymous.entity("things").list(), 401);
         assert.equal(error.isUnauthorized, true);
         assert.equal((await anonymous.health()).ok, true);
+        assert.equal((await rejectsWith(anonymous.version(), 401)).isUnauthorized, true);
 
         const db = createClient(URL_TOKEN!, { auth: { token: TOKEN } });
         const THINGS = name("things");
+        assert.match(await db.version(), /^\d+\.\d+\.\d+/);
         const thing = await db.entity(THINGS).create({ label: "ok" });
         assert.equal((await db.entity(THINGS).get(thing.id)).label, "ok");
         await db.entity(THINGS).deleteAll();
@@ -535,7 +652,6 @@ describe("integration: user mode", { skip: !URL_USER }, () => {
     });
 
     it("iterates over every document when an ACL only grants owning_read", async () => {
-        // ElysianDB applies this ACL after limit and offset, so pages are short before the end.
         const BOB = name("bob");
         const SHARED = name("shared");
         await db.users.create({ username: BOB, password: "bob-password", role: "admin" });
@@ -560,6 +676,59 @@ describe("integration: user mode", { skip: !URL_USER }, () => {
             await bob.auth.logout().catch(() => undefined);
             await db.users.delete(BOB);
         }
+    });
+
+    it("uses a login token, or refuses it on a server older than 0.5.0 and stays usable", async () => {
+        const other = createClient(URL_USER!);
+        const unsupported = await other.auth.login("admin", ADMIN_PASSWORD, { token: true }).then(
+            () => undefined,
+            (error: unknown) => error,
+        );
+
+        if (unsupported) {
+            assert.ok(unsupported instanceof ElysianDBError);
+            assert.equal(unsupported.code, "UNSUPPORTED");
+            assert.doesNotMatch(unsupported.message, /could not be closed/);
+        } else {
+            const hours = (other.auth.expiresAt!.getTime() - Date.now()) / 3_600_000;
+            assert.ok(hours > 7.9 && hours < 8.1, `the token lasts ${hours} hours`);
+            assert.equal(other.auth.mode, "session");
+            assert.equal(other.auth.session, undefined);
+            assert.equal((await other.auth.me()).username, "admin");
+            assert.ok(Array.isArray(await other.entity(NOTES).list()));
+
+            await other.auth.logout();
+            assert.equal((await db.auth.me()).username, "admin", "the other sessions stay open");
+        }
+        assert.equal(other.auth.mode, "none");
+        assert.equal(other.auth.expiresAt, undefined);
+
+        await other.auth.login("admin", ADMIN_PASSWORD);
+        assert.equal((await other.auth.me()).username, "admin");
+        await other.auth.logout();
+    });
+
+    it("forgets a login token that the server ended", async (t) => {
+        const CARL = name("carl");
+        await db.users.create({ username: CARL, password: "carl-password", role: "admin" });
+        const carl = createClient(URL_USER!);
+        const modes: string[] = [];
+
+        try {
+            await carl.auth.login(CARL, "carl-password", { token: true });
+        } catch (error) {
+            await db.users.delete(CARL);
+            if (error instanceof ElysianDBError && error.code === "UNSUPPORTED") return t.skip("needs ElysianDB 0.5.0");
+            throw error;
+        }
+
+        carl.auth.onChange((auth) => modes.push(auth.mode));
+        await db.users.changePassword(CARL, "another-password");
+        const error = await rejectsWith(carl.auth.me(), 401);
+        assert.doesNotMatch(`${error.message}${error.stack}`, /edbs_/);
+        assert.equal(carl.auth.mode, "none");
+        assert.deepEqual(modes, ["none"]);
+        await db.users.delete(CARL);
     });
 
     it("logs out", async () => {

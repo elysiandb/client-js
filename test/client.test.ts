@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { createServer, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { inspect } from "node:util";
 import { and, createClient, ElysianDB, ElysianDBError, or, toQueryString } from "../src/index.js";
+import type { KeptCopy } from "../src/index.js";
 import { toQueryFilter } from "../src/query.js";
 import { client, empty, json, mockFetch, text } from "./helpers.js";
 
@@ -49,7 +53,6 @@ describe("authentication", () => {
     });
 
     it("keeps the session cookie of login() and sends it afterwards", async () => {
-        // Older runtimes drop Set-Cookie from constructed responses: set the headers directly.
         const login = json({ username: "admin", role: "admin" });
         Object.defineProperty(login, "headers", {
             value: new Headers({ "Set-Cookie": "edb_session=abc123; Path=/; HttpOnly; SameSite=Strict" }),
@@ -91,6 +94,495 @@ describe("authentication", () => {
         const { db, calls } = client([empty(200, { "X-Elysian-Version": "0.4.0" })], { auth: { token: "t" } });
         assert.deepEqual(await db.health(), { ok: true, status: 200, version: "0.4.0" });
         assert.equal(calls[0].headers.authorization, undefined);
+    });
+
+    it("checks readiness without credentials", async () => {
+        const { db, calls } = client(
+            [
+                json({ status: "ready" }, 200, { "X-Elysian-Version": "0.4.1" }),
+                json({ status: "not ready" }, 503, { "X-Elysian-Version": "0.4.1" }),
+            ],
+            { auth: { token: "t" } },
+        );
+        assert.deepEqual(await db.ready(), { ok: true, status: 200, version: "0.4.1" });
+        assert.deepEqual(await db.ready(), { ok: false, status: 503, version: null });
+        assert.equal(calls[0].url.pathname, "/ready");
+        assert.equal(calls[0].method, "GET");
+        assert.equal(calls[0].headers.authorization, undefined);
+    });
+
+    it("never throws when the server cannot be reached for readiness", async () => {
+        const db = createClient("http://db.test", {
+            fetch: async () => {
+                throw new TypeError("fetch failed");
+            },
+        });
+        assert.deepEqual(await db.ready(), { ok: false, status: 0, version: null });
+    });
+
+    it("reads the server version with the credentials of the client", async () => {
+        const { db, calls } = client([json({ instance: { version: "0.5.0" } })], { auth: { token: "t" } });
+        assert.equal(await db.version(), "0.5.0");
+        assert.equal(calls[0].method, "GET");
+        assert.equal(calls[0].url.pathname, "/monitoring/overview");
+        assert.equal(calls[0].headers.authorization, "Bearer t");
+    });
+
+    it("reports missing rights when reading the server version", async () => {
+        const { db } = client([json({ error: "forbidden" }, 403), json({ instance: {} })]);
+        await assert.rejects(db.version(), (error: ElysianDBError) => error.isForbidden);
+        await assert.rejects(db.version(), /did not return the version of the server/);
+    });
+});
+
+describe("pages on another origin", () => {
+    async function onPage(href: string | undefined, url: string, reply: () => Promise<Response>): Promise<ElysianDBError> {
+        const before = Object.getOwnPropertyDescriptor(globalThis, "location");
+        const value = href === undefined ? undefined : new URL(href);
+        Object.defineProperty(globalThis, "location", { value, configurable: true });
+        try {
+            return await failure(createClient(url, { fetch: reply as typeof fetch }).entity("books").update("1", { a: 1 }));
+        } finally {
+            if (before) Object.defineProperty(globalThis, "location", before);
+            else delete (globalThis as { location?: unknown }).location;
+        }
+    }
+
+    const refused = async () => {
+        throw new TypeError("Failed to fetch");
+    };
+
+    it("does not claim that the server is unreachable when the browser hides the reason", async () => {
+        const error = await onPage("https://admin.example.com/books", "https://name:pass@db.example.net", refused);
+        assert.equal(error.code, "NETWORK_ERROR");
+        assert.equal(error.status, 0);
+        assert.equal(
+            error.message,
+            "PUT /api/books/1 got no readable answer from ElysianDB at https://db.example.net: Failed to fetch. " +
+                "The browser hides the reason from a page on another origin: ElysianDB may have refused the request, " +
+                "may not allow this page (server.http.cors.allowedOrigins), or may be unreachable",
+        );
+    });
+
+    it("keeps the usual message on the same origin and outside browsers", async () => {
+        for (const [href, url] of [
+            ["https://db.example.net/admin", "https://db.example.net"],
+            ["https://db.example.net/admin", "/proxy"],
+            [undefined, "https://db.example.net"],
+        ] as const) {
+            const error = await onPage(href, url, refused);
+            assert.equal(error.message, `PUT /api/books/1 could not reach ElysianDB at ${url}: Failed to fetch`);
+        }
+    });
+
+    it("gives the status and the reason when the browser can read them", async () => {
+        const reply = async () => json({ error: "disk full" }, 507);
+        const error = await onPage("https://admin.example.com", "https://db.example.net", reply);
+        assert.equal(error.status, 507);
+        assert.equal(error.message, "PUT /api/books/1 failed with status 507: disk full");
+    });
+});
+
+describe("login token", () => {
+    const TOKEN = "edbs_abc.DEF-123~+/=";
+    const EXPIRES_AT = 1_800_000_000;
+    const USER = { username: "admin", role: "admin" };
+    const UNSUPPORTED =
+        "POST /api/security/login did not return a token: login with { token: true } needs ElysianDB 0.5.0 or later";
+    const NOT_CLOSED = ". The cookie session opened by the server could not be closed: it stays open until it expires";
+
+    const granted = (token = TOKEN, extra: Record<string, unknown> = { expires_at: EXPIRES_AT }) =>
+        json({ ...USER, token, ...extra });
+    const unauthorized = () => json({ error: "authentication required" }, 401);
+    const logIn = (db: ElysianDB) => db.auth.login("admin", "secret", { token: true });
+
+    function oldLogin(cookie?: string): Response {
+        const response = json(USER);
+        Object.defineProperty(response, "headers", {
+            value: new Headers(cookie ? { "Set-Cookie": `edb_session=${cookie}; Path=/; HttpOnly` } : {}),
+        });
+        return response;
+    }
+
+    function watch(db: ElysianDB): string[] {
+        const changes: string[] = [];
+        db.auth.onChange((auth) => changes.push(auth.mode));
+        return changes;
+    }
+
+    function held() {
+        let release!: (response: Response) => void;
+        const reply = new Promise<Response>((resolve) => (release = resolve));
+        return { reply: () => reply, release };
+    }
+
+    function assertHidden(error: ElysianDBError) {
+        const shown = [
+            inspect(error, { depth: 10 }),
+            JSON.stringify(error),
+            error.message,
+            String(error.stack),
+            String(JSON.stringify(error.data)),
+            inspect(error.cause, { depth: 10 }),
+        ].join("\n");
+        assert.ok(!shown.includes("abc.DEF"), `the token is shown in:\n${shown}`);
+    }
+
+    it("asks for a token and returns only the user", async () => {
+        const { db, calls } = client([granted()]);
+        const changes = watch(db);
+
+        assert.deepEqual(await logIn(db), USER);
+        assert.equal(calls[0].body, '{"username":"admin","password":"secret","token":true}');
+        assert.equal(calls[0].headers.authorization, undefined);
+        assert.deepEqual(changes, ["session"]);
+    });
+
+    it("sends the token as a bearer, without cookie", async () => {
+        const { db, calls } = client([granted(), json(USER)]);
+        await logIn(db);
+
+        assert.deepEqual(await db.auth.me(), USER);
+        assert.equal(calls[1].headers.authorization, `Bearer ${TOKEN}`);
+        assert.equal(calls[1].headers.cookie, undefined);
+    });
+
+    it("leaves login() without { token: true } unchanged", async () => {
+        const { db, calls } = client([oldLogin("abc"), oldLogin("def"), oldLogin("ghi")]);
+
+        await db.auth.login("admin", "secret");
+        await db.auth.login("admin", "secret", {});
+        await db.auth.login("admin", "secret", { token: false });
+
+        for (const call of calls) assert.equal(call.body, '{"username":"admin","password":"secret"}');
+        assert.equal(db.auth.session, "ghi");
+        assert.equal(db.auth.expiresAt, undefined);
+    });
+
+    it("exposes the mode and the expiry, never the token", async () => {
+        const { db } = client([granted()]);
+        await logIn(db);
+
+        assert.equal(db.auth.mode, "session");
+        assert.equal(db.auth.session, undefined);
+        assert.equal(db.auth.expiresAt!.getTime(), EXPIRES_AT * 1000);
+        assert.notEqual(db.auth.expiresAt, db.auth.expiresAt);
+        for (const value of [db, db.auth, { db }]) {
+            assert.doesNotMatch(inspect(value, { depth: 10 }) + JSON.stringify(value), /edbs_/);
+        }
+    });
+
+    it("has no expiry without a valid expires_at, and keeps an expired token", async () => {
+        for (const extra of [{}, { expires_at: "1800000000" }, { expires_at: null }, { expires_at: 1e20 }]) {
+            const { db } = client([granted(TOKEN, extra)]);
+            await logIn(db);
+            assert.equal(db.auth.expiresAt, undefined, JSON.stringify(extra));
+            assert.equal(db.auth.mode, "session");
+        }
+
+        const { db, calls } = client([granted(TOKEN, { expires_at: 1 }), json(USER)]);
+        await logIn(db);
+        await db.auth.me();
+        assert.equal(calls[1].headers.authorization, `Bearer ${TOKEN}`);
+    });
+
+    it("logs out and forgets the token", async () => {
+        const { db, calls } = client([granted(), empty(204)]);
+        await logIn(db);
+        const changes = watch(db);
+
+        await db.auth.logout();
+        assert.equal(calls[1].url.pathname, "/api/security/logout");
+        assert.equal(calls[1].headers.authorization, `Bearer ${TOKEN}`);
+        assert.equal(db.auth.mode, "none");
+        assert.equal(db.auth.expiresAt, undefined);
+        assert.deepEqual(changes, ["none"]);
+    });
+
+    it("calls onChange once when logout answers 401, and forgets the token after other failures", async () => {
+        for (const status of [401, 500]) {
+            const { db } = client([granted(), json({}, status)]);
+            await logIn(db);
+            const changes = watch(db);
+
+            assert.equal((await failure(db.auth.logout())).status, status);
+            assert.equal(db.auth.mode, "none");
+            assert.deepEqual(changes, ["none"]);
+        }
+    });
+
+    it("forgets the token on 401 and calls onChange once", async () => {
+        const first = held();
+        const second = held();
+        const { db } = client([granted(), first.reply, second.reply]);
+        await logIn(db);
+        const changes = watch(db);
+
+        const pending = [failure(db.auth.me()), failure(db.entity("books").list())];
+        first.release(unauthorized());
+        second.release(unauthorized());
+
+        for (const error of await Promise.all(pending)) assert.equal(error.status, 401);
+        assert.equal(db.auth.mode, "none");
+        assert.equal(db.auth.expiresAt, undefined);
+        assert.deepEqual(changes, ["none"]);
+    });
+
+    it("keeps the token when /metrics answers 401", async () => {
+        for (const call of [
+            (db: ElysianDB) => db.monitoring.metrics(),
+            (db: ElysianDB) => db.request("GET", "/metrics"),
+            (db: ElysianDB) => db.request("GET", "/metrics?name[]=up"),
+        ]) {
+            const { db, calls } = client([granted(), unauthorized(), json(USER)]);
+            await logIn(db);
+            const changes = watch(db);
+
+            assert.equal((await failure(call(db))).status, 401);
+            assert.equal(calls[1].url.pathname, "/metrics");
+            assert.deepEqual(changes, []);
+            await db.auth.me();
+            assert.equal(calls[2].headers.authorization, `Bearer ${TOKEN}`);
+        }
+    });
+
+    it("never retries a login", async () => {
+        for (const status of [401, 503]) {
+            for (const options of [undefined, { token: true }]) {
+                const { db, calls } = client([json({ error: "no" }, status, { "Retry-After": "0" })], {
+                    retries: 2,
+                    retryDelay: 1,
+                });
+                const error = await failure(db.auth.login("admin", "secret", options));
+                assert.equal(error.status, status);
+                assert.equal(calls.length, 1);
+            }
+        }
+    });
+
+    it("keeps a newer token when an older request answers 401", async () => {
+        const late = held();
+        const { db, calls } = client([granted("edbs_old"), late.reply, granted("edbs_new"), json(USER)]);
+        await logIn(db);
+        const pending = failure(db.auth.me());
+        await until(() => calls.length === 2);
+        await logIn(db);
+        const changes = watch(db);
+
+        late.release(unauthorized());
+        assert.equal((await pending).status, 401);
+        assert.deepEqual(changes, []);
+        await db.auth.me();
+        assert.equal(calls[3].headers.authorization, "Bearer edbs_new");
+    });
+
+    it("decides from the header sent after onRequest", async () => {
+        for (const [header, mode] of [
+            ["Bearer other", "session"],
+            [undefined, "none"],
+        ] as const) {
+            const { db } = client([granted(), unauthorized()], {
+                onRequest: ({ url, headers }) => {
+                    if (url.endsWith("/login")) return;
+                    const value = header ?? headers.Authorization;
+                    delete headers.Authorization;
+                    headers.authorization = value;
+                },
+            });
+            await logIn(db);
+            await failure(db.auth.me());
+            assert.equal(db.auth.mode, mode);
+        }
+    });
+
+    it("keeps other credentials on 401", async () => {
+        for (const auth of [{ token: TOKEN }, { username: "a", password: "b" }, { session: "s" }]) {
+            const { db } = client([unauthorized()], { auth });
+            const mode = db.auth.mode;
+            const changes = watch(db);
+            await failure(db.auth.me());
+            assert.equal(db.auth.mode, mode);
+            assert.deepEqual(changes, []);
+        }
+
+        const { db } = client([oldLogin(), unauthorized()]);
+        await db.auth.login("admin", "secret");
+        await failure(db.auth.me());
+        assert.equal(db.auth.mode, "session");
+    });
+
+    it("keeps the token after a wrong password or a truncated login response", async () => {
+        const { db, calls } = client([
+            granted(),
+            unauthorized(),
+            text(`{"username":"admin","token":"${TOKEN}`),
+            json([TOKEN]),
+            text(""),
+            json(USER),
+        ]);
+        await logIn(db);
+        const changes = watch(db);
+
+        assert.equal((await failure(logIn(db))).status, 401);
+        for (let i = 0; i < 3; i++) {
+            const error = await failure(logIn(db));
+            assert.equal(error.code, "NETWORK_ERROR");
+            assert.equal(error.message, "POST /api/security/login received a truncated or invalid response");
+            assert.equal(error.data, undefined);
+            assertHidden(error);
+        }
+        assert.deepEqual(changes, []);
+        await db.auth.me();
+        assert.equal(calls[5].headers.authorization, `Bearer ${TOKEN}`);
+        assert.equal(calls.length, 6);
+    });
+
+    it("closes the cookie session of an older server", async () => {
+        for (const extra of [undefined, "", 12]) {
+            const reply = oldLogin("new-session");
+            if (extra !== undefined) {
+                Object.defineProperty(reply, "text", { value: async () => JSON.stringify({ ...USER, token: extra }) });
+            }
+            const { db, calls } = client([reply, empty(204)], { auth: { session: "previous" } });
+            const changes = watch(db);
+
+            const error = await failure(logIn(db));
+            assert.equal(error.code, "UNSUPPORTED");
+            assert.equal(error.status, 200);
+            assert.equal(error.message, UNSUPPORTED);
+            assert.equal(error.data, undefined);
+            assert.equal(error.cause, undefined);
+            assert.equal(calls[1].url.pathname, "/api/security/logout");
+            assert.equal(calls[1].headers.cookie, "edb_session=new-session");
+            assert.equal(calls[1].headers.authorization, undefined);
+            assert.equal(db.auth.session, "previous");
+            assert.deepEqual(changes, []);
+        }
+    });
+
+    it("lets the browser send a cookie it cannot read", async () => {
+        const { db, calls } = client([oldLogin(), empty(204)]);
+        assert.equal((await failure(logIn(db))).message, UNSUPPORTED);
+        assert.equal(calls[1].url.pathname, "/api/security/logout");
+        assert.equal(calls[1].headers.cookie, undefined);
+        assert.equal(db.auth.mode, "none");
+    });
+
+    it("says when the cookie session could not be closed", async () => {
+        const { db } = client([granted(), oldLogin("abc"), json({ error: "no" }, 500)]);
+        await logIn(db);
+        const changes = watch(db);
+
+        const error = await failure(logIn(db));
+        assert.equal(error.code, "UNSUPPORTED");
+        assert.equal(error.status, 200);
+        assert.equal(error.message, UNSUPPORTED + NOT_CLOSED);
+        assert.equal((error.cause as ElysianDBError).status, 500);
+        assert.equal(db.auth.mode, "session");
+        assert.equal(db.auth.expiresAt!.getTime(), EXPIRES_AT * 1000);
+        assert.deepEqual(changes, []);
+    });
+
+    it("masks tokens in error messages and data", async () => {
+        for (const reply of [
+            () => text(`bad token ${TOKEN}`, 400),
+            () => json({ error: `bad token ${TOKEN}`, seen: [{ authorization: `Bearer ${TOKEN}` }] }, 400),
+            () => json([{ field: "a", message: TOKEN }], 400),
+            () => text(`see ${TOKEN}`, 308, { Location: `/x?t=${TOKEN}` }),
+        ]) {
+            const { db } = client([granted(), reply]);
+            await logIn(db);
+            const error = await failure(db.entity("books").list());
+            assertHidden(error);
+            assert.match(JSON.stringify(error.data), /edbs_\*\*\*/);
+        }
+
+        const { db } = client([json({ error: "no" }, 400)]);
+        const plain = await failure(db.entity("books").list());
+        assert.deepEqual(plain.data, { error: "no" });
+    });
+
+    it("hides the headers a custom fetch attaches to its error", async () => {
+        for (const kind of ["NETWORK_ERROR", "TIMEOUT", "ABORTED"]) {
+            const controller = new AbortController();
+            const failing = (async (input: RequestInfo | URL, init: RequestInit) => {
+                if (String(input).endsWith("/login")) return granted();
+                const error = Object.assign(new TypeError(`failed with ${TOKEN}`), {
+                    code: "E_X",
+                    request: { headers: init.headers },
+                });
+                if (kind === "NETWORK_ERROR") throw error;
+                return new Promise((_resolve, reject) => {
+                    init.signal!.addEventListener("abort", () => reject(error));
+                    if (kind === "ABORTED") controller.abort();
+                });
+            }) as typeof fetch;
+            const db = createClient("http://db.test", {
+                fetch: failing,
+                timeout: kind === "TIMEOUT" ? 5 : undefined,
+                onRequest: ({ url, headers }) => {
+                    if (url.endsWith("/login")) return;
+                    headers.authorization = headers.Authorization;
+                    delete headers.Authorization;
+                },
+            });
+            await logIn(db);
+
+            const error = await failure(db.entity("books").list({}, { signal: controller.signal }));
+            assert.equal(error.code, kind);
+            assert.equal((error.cause as { code?: string }).code, "E_X");
+            assert.equal((error.cause as Error).message, "failed with edbs_***");
+            assertHidden(error);
+        }
+    });
+
+    it("decides how to keep a cause from the header of each request", async () => {
+        const cause = new TypeError("fetch failed");
+        const failing = (async () => {
+            throw cause;
+        }) as typeof fetch;
+
+        for (const auth of [{ token: "plain" }, { session: "s" }, undefined]) {
+            const error = await failure(createClient("http://db.test", { auth, fetch: failing }).users.list());
+            assert.equal(error.cause, cause);
+        }
+
+        const sent = createClient("http://db.test", { auth: { token: TOKEN }, fetch: failing });
+        assert.notEqual((await failure(sent.users.list())).cause, cause);
+    });
+
+    it("keeps the newer credentials when a login happens during logout", async () => {
+        for (const status of [204, 401]) {
+            const slow = held();
+            const { db, calls } = client([granted("edbs_old"), slow.reply, granted("edbs_new"), json(USER)]);
+            await logIn(db);
+            const pending = db.auth.logout();
+            await until(() => calls.length === 2);
+            await logIn(db);
+            const changes = watch(db);
+
+            slow.release(status === 204 ? empty(204) : unauthorized());
+            if (status === 204) await pending;
+            else await failure(pending);
+
+            assert.deepEqual(changes, []);
+            await db.auth.me();
+            assert.equal(calls[3].headers.authorization, "Bearer edbs_new");
+        }
+    });
+
+    it("works when no response header can be read", async () => {
+        const bare = (response: Response) => {
+            Object.defineProperty(response, "headers", { value: new Headers() });
+            return response;
+        };
+        const { db } = client([bare(granted()), bare(json(USER)), bare(unauthorized())]);
+
+        assert.deepEqual(await logIn(db), USER);
+        assert.equal(db.auth.expiresAt!.getTime(), EXPIRES_AT * 1000);
+        assert.deepEqual(await db.auth.me(), USER);
+        await failure(db.auth.me());
+        assert.equal(db.auth.mode, "none");
     });
 });
 
@@ -232,7 +724,6 @@ describe("entity routes", () => {
         await assert.rejects(tx.delete("export", "1"), /invalid entity name "export"/);
         assert.equal(calls.length, 1);
 
-        // Names that only contain a reserved word are fine.
         assert.equal(db.entity("queries").name, "queries");
         assert.equal(db.entity("Query").name, "Query");
     });
@@ -249,7 +740,6 @@ describe("entity routes", () => {
         }
         assert.equal(calls.length, 0);
 
-        // These routes do not collide: documents created elsewhere can still be checked and removed.
         assert.equal(await books.exists("count"), true);
         await books.delete("schema");
         await books.updateMany([{ id: "count" }]);
@@ -348,7 +838,6 @@ describe("entity routes", () => {
     });
 
     it("keeps iterating when ACLs make a page short before the end", async () => {
-        // In user mode, ElysianDB applies an `owning_read` ACL after limit and offset.
         const { db, calls } = client([json([]), json({ count: 2 }), json([{ id: "d4" }, { id: "d5" }])]);
         const all = await db.entity("notes").listAll({ pageSize: 2, filter: { n: { gte: 0 } }, search: "x" });
 
@@ -602,7 +1091,14 @@ describe("retries", () => {
     it("explains a 507 without a body", async () => {
         const { fetch } = mockFetch(new Response(null, { status: 507 }));
         const db = createClient("http://db.test", { fetch });
-        await assert.rejects(db.kv.set("k", "v"), /failed with status 507: insufficient storage, the disk of the server is full/);
+        await assert.rejects(db.kv.set("k", "v"), /failed with status 507: insufficient storage, ElysianDB cannot store more data/);
+    });
+
+    it("explains a 413 and a 431 without a body", async () => {
+        const { fetch } = mockFetch(new Response(null, { status: 413 }), new Response(null, { status: 431 }));
+        const db = createClient("http://db.test", { fetch });
+        await assert.rejects(db.entity("books").create({}), /failed with status 413: request body too large/);
+        await assert.rejects(db.entity("books").list(), /failed with status 431: request headers too large/);
     });
 });
 
@@ -765,7 +1261,6 @@ describe("transactions", () => {
     });
 
     it("does not wait for the rollback of a commit that got no answer", async () => {
-        // The commit hangs until it is aborted, and the rollback takes 300 ms.
         let rolledBack = false;
         const slow = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
             const path = new URL(String(input)).pathname;
@@ -800,8 +1295,9 @@ describe("transactions", () => {
         assert.equal(calls.length, 1);
     });
 
-    it("generates UUIDs without randomUUID()", async () => {
+    it("generates UUID v7 IDs from the time and random bytes", async () => {
         const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+        const now = Date.now;
         const filled: number[] = [];
         Object.defineProperty(globalThis, "crypto", {
             value: {
@@ -812,12 +1308,43 @@ describe("transactions", () => {
             },
             configurable: true,
         });
+        Date.now = () => 0x018f3c2a1b0e;
         try {
             const { db } = client([json({ transaction_id: "tx10" }), empty(200)]);
             const tx = await db.beginTransaction();
             const document = await tx.create("books", {});
             assert.deepEqual(filled, [16]);
-            assert.equal(document.id, "ffffffff-ffff-4fff-bfff-ffffffffffff", "version 4, RFC 4122 variant");
+            assert.equal(document.id, "018f3c2a-1b0e-7fff-bfff-ffffffffffff", "48-bit time, version 7, RFC 9562 variant");
+        } finally {
+            Date.now = now;
+            Object.defineProperty(globalThis, "crypto", original!);
+        }
+    });
+
+    it("generates distinct UUID v7 IDs that start with the creation time", async () => {
+        const { db } = client([json({ transaction_id: "tx11" }), empty(200), empty(200), empty(200)]);
+        const tx = await db.beginTransaction();
+        const before = Date.now();
+        const ids = [(await tx.create("books", {})).id, (await tx.create("books", {})).id, (await tx.create("books", {})).id];
+        const after = Date.now();
+
+        assert.equal(new Set(ids).size, 3);
+        for (const id of ids) {
+            assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+            const time = parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+            assert.ok(time >= before && time <= after, `${time} is between ${before} and ${after}`);
+        }
+    });
+
+    it("keeps the IDs passed to tx.create()", async () => {
+        const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+        Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+        try {
+            const { db, calls } = client([json({ transaction_id: "tx12" }), empty(200)]);
+            const tx = await db.beginTransaction();
+            assert.equal((await tx.create("books", { id: "mine" })).id, "mine");
+            await assert.rejects(tx.create("books", {}), /crypto\.getRandomValues\(\) is needed/);
+            assert.equal(calls.length, 2);
         } finally {
             Object.defineProperty(globalThis, "crypto", original!);
         }
@@ -977,5 +1504,430 @@ describe("admin", () => {
         assert.equal(params.get("since"), "1000");
         assert.equal(params.get("limit"), "50");
         assert.deepEqual(entries.map((e) => e.seq), [2, 1]);
+    });
+});
+
+function mockFetchRaw(reply: Response): typeof fetch {
+    return (async () => reply) as typeof fetch;
+}
+
+async function serve(
+    reply: (res: ServerResponse) => void,
+    run: (url: string, requests: () => number) => Promise<void>,
+): Promise<void> {
+    let count = 0;
+    const server = createServer((req, res) => {
+        count++;
+        req.resume();
+        req.on("end", () => reply(res));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, () => count);
+    } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+    }
+}
+
+async function closedPort(): Promise<number> {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+}
+
+function cut(body: string, headers: Record<string, string> = {}) {
+    return (res: ServerResponse) => {
+        res.writeHead(200, { "Content-Type": "application/json", ...headers });
+        res.write(body, () => res.socket!.end());
+    };
+}
+
+function chunked(body: string) {
+    return (res: ServerResponse) => {
+        res.writeHead(200, { "Content-Type": "application/json", "X-Request-Id": "req-9" });
+        res.write(body);
+        res.end();
+    };
+}
+
+async function failure(pending: Promise<unknown>): Promise<ElysianDBError> {
+    try {
+        await pending;
+    } catch (error) {
+        assert.ok(error instanceof ElysianDBError, String(error));
+        return error;
+    }
+    assert.fail("the call should have failed");
+}
+
+const INVALID_EXPORT =
+    "GET /api/export received a truncated or invalid response: the body is not a complete JSON export";
+
+describe("truncated responses", () => {
+    const retrying = { retries: 2, retryDelay: 1 };
+
+    it("rejects an export whose JSON is incomplete, without retrying", async () => {
+        await serve(chunked('{"books":[{"title":"Sec'), async (url, requests) => {
+            const error = await failure(createClient(url, retrying).admin.export());
+            assert.equal(error.code, "NETWORK_ERROR");
+            assert.equal(error.status, 0);
+            assert.equal(error.method, "GET");
+            assert.equal(error.url, `${url}/api/export`);
+            assert.equal(error.requestId, "req-9");
+            assert.equal(error.data, undefined);
+            assert.equal(error.cause, undefined);
+            assert.equal(error.message, INVALID_EXPORT);
+            assert.doesNotMatch(inspect(error, { depth: 10 }), /"title"|\bSec\b/);
+            assert.equal(requests(), 1);
+        });
+    });
+
+    for (const [label, body] of [
+        ["in the middle of the JSON", '{"books":[{"title":"Sec'],
+        ["after a complete JSON, before the last chunk", '{"books":[]}'],
+    ]) {
+        it(`reports and retries an export cut ${label}`, async () => {
+            await serve(cut(body, { "X-Request-Id": "req-7" }), async (url, requests) => {
+                const error = await failure(createClient(url, retrying).admin.export());
+                assert.equal(error.code, "NETWORK_ERROR");
+                assert.equal(error.status, 0);
+                assert.equal(error.requestId, "req-7");
+                assert.equal(error.data, undefined);
+                assert.ok(error.message.startsWith(`GET /api/export received only part of the response from ${url}: `));
+                assert.doesNotMatch(inspect(error, { depth: 10 }), /books/);
+                assert.equal(requests(), 3);
+            });
+        });
+    }
+
+    it("rejects exports that are not a JSON object", async () => {
+        for (const body of ["", "null", "[]", "12", '"text"', "plain text"]) {
+            const { db, calls } = client([text(body)], retrying);
+            const error = await failure(db.admin.export());
+            assert.equal(error.message, INVALID_EXPORT, body);
+            assert.equal(error.requestId, undefined);
+            assert.equal(calls.length, 1);
+        }
+    });
+
+    it("returns empty and complete exports unchanged", async () => {
+        const dump = { books: [{ id: "1", tags: ["a"], nested: { n: null } }], authors: [] };
+        const { db } = client([json({}), json(dump)]);
+        assert.deepEqual(await db.admin.export(), {});
+        assert.deepEqual(await db.admin.export(), dump);
+    });
+
+    it("returns the copies that an import kept, and tells when it may be partial", async () => {
+        const kept: KeptCopy = { entity: "teams", id: "t1", field: "members.1", target: { entity: "people", id: "p2" } };
+        const { db } = client([
+            json({ status: "import completed", kept_copies: [kept], kept_copies_total: 1 }),
+            json({ error: "disk full", warning: "the import may be partial" }, 507),
+        ]);
+        const result = await db.admin.import({ teams: [] });
+        assert.deepEqual(result.kept_copies, [kept]);
+        assert.equal(result.kept_copies_total, 1);
+
+        const error = await failure(db.admin.import({ teams: [] }));
+        assert.equal(error.isStorageFull, true);
+        assert.deepEqual(error.data, { error: "disk full", warning: "the import may be partial" });
+    });
+
+    it("never retries a write whose response is cut", async () => {
+        await serve(cut('{"id":'), async (url, requests) => {
+            const error = await failure(createClient(url, retrying).entity("books").create({ title: "a" }));
+            assert.equal(error.code, "NETWORK_ERROR");
+            assert.ok(error.message.startsWith(`POST /api/books received only part of the response from ${url}: `));
+            assert.equal(requests(), 1);
+        });
+    });
+
+    it("forgets the response of an earlier attempt", async () => {
+        const broken = new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), {
+            headers: { "X-Request-Id": "old" },
+        });
+        const { db } = client(
+            [
+                broken,
+                () => {
+                    throw new TypeError("connection refused");
+                },
+            ],
+            { retries: 1, retryDelay: 1 },
+        );
+        const error = await failure(db.admin.export());
+        assert.match(error.message, /could not reach ElysianDB at http:\/\/db\.test:8089: connection refused$/);
+        assert.equal(error.requestId, undefined);
+    });
+
+    it("still says that an unreachable server could not be reached", async () => {
+        const url = `http://127.0.0.1:${await closedPort()}`;
+        const error = await failure(createClient(url).admin.export());
+        assert.ok(error.message.startsWith(`GET /api/export could not reach ElysianDB at ${url}: `));
+    });
+});
+
+describe("long error texts", () => {
+    it("handles a long error text quickly", async () => {
+        const body = "http:".repeat(40_000);
+        const db = createClient("http://db.test", { fetch: mockFetchRaw(text(body, 500)) });
+
+        const started = Date.now();
+        const error = await failure(db.admin.stats());
+        assert.ok(Date.now() - started < 3000);
+        assert.equal(error.data, body);
+    });
+});
+
+describe("printing a client", () => {
+    const base = "http://name:address-value@db.test:8089";
+    const values = ["address-value", "auth-value", "header-value"];
+
+    function assertPrinted(value: unknown) {
+        const printed = inspect(value, { depth: 10 }) + JSON.stringify(value);
+        for (const text of values) assert.ok(!printed.includes(text), `${text} is printed in:\n${printed}`);
+    }
+
+    for (const auth of [
+        { token: "auth-value" },
+        { username: "name", password: "auth-value" },
+        { session: "auth-value" },
+    ]) {
+        it(`prints the client without its settings (${Object.keys(auth).join(", ")})`, async () => {
+            const sent: Array<Record<string, string>> = [];
+            const db = createClient(base, {
+                auth,
+                headers: { "X-Key": "header-value" },
+                fetch: (async (_input: unknown, init: RequestInit) => {
+                    sent.push(init.headers as Record<string, string>);
+                    return json({ transaction_id: "t1" });
+                }) as unknown as typeof fetch,
+            });
+
+            const tx = await db.beginTransaction();
+            for (const part of [db, db.auth, db.kv, db.admin, db.entity("books"), tx, { db }]) assertPrinted(part);
+
+            assert.equal(db.url, base);
+            assert.equal(sent[0]["X-Key"], "header-value");
+            assert.ok(sent[0].Authorization || sent[0].Cookie);
+        });
+    }
+
+    it("prints the client without its settings after the credentials change", async () => {
+        const db = createClient(base, {
+            fetch: (async () => json({ username: "admin", role: "admin" }, 200, { "Set-Cookie": "edb_session=auth-value; Path=/" })) as typeof fetch,
+        });
+
+        await db.auth.login("admin", "auth-value");
+        assert.equal(db.auth.session, "auth-value");
+        assertPrinted(db);
+
+        db.auth.useToken("auth-value");
+        assert.equal(db.auth.mode, "token");
+        assertPrinted(db);
+
+        db.auth.useBasic("name", "auth-value");
+        assert.equal(db.auth.mode, "basic");
+        assertPrinted(db);
+    });
+});
+
+describe("server addresses", () => {
+    const hanging = (async (_input: unknown, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+            init.signal!.addEventListener("abort", () => reject(new Error(`aborted ${String(_input)}`)));
+        })) as unknown as typeof fetch;
+
+    function assertPlain(error: ElysianDBError, secrets: string[]) {
+        const shown = [inspect(error, { depth: 10 }), String(error.stack), error.url, error.message].join("\n");
+        for (const secret of secrets) assert.ok(!shown.includes(secret), `${secret} is shown in:\n${shown}`);
+    }
+
+    const passwords: Array<[string, string[]]> = [
+        ["hunter2secret", ["hunter2secret"]],
+        ["first1half@second2half", ["first1half", "second2half"]],
+        ["first1half second2half", ["first1half", "second2half"]],
+        ["first1half/second2half", ["first1half", "second2half"]],
+        ["13579/second2half", ["second2half"]],
+        ["13579/in@middle/second2half", ["middle", "second2half"]],
+        ["first1half?second2half", ["first1half", "second2half"]],
+        ["first1half#second2half", ["first1half", "second2half"]],
+    ];
+
+    for (const [index, [password, secrets]] of passwords.entries()) {
+        it(`gives a plain address in errors and hooks (form ${index + 1})`, async () => {
+            const port = await closedPort();
+            const base = `http://name:${password}@127.0.0.1:${port}`;
+            const shown = `http://${/[/?#]/.test(password) ? "***@" : ""}127.0.0.1:${port}`;
+
+            const unreachable = await failure(createClient(base).entity("books").list());
+            assert.equal(unreachable.code, "NETWORK_ERROR");
+            assert.equal(unreachable.url, `${shown}/api/books`);
+            assert.ok(unreachable.message.startsWith(`GET /api/books could not reach ElysianDB at ${shown}: `));
+            assertPlain(unreachable, secrets);
+
+            const broken = new Response(
+                new ReadableStream({ start: (c) => c.error(new TypeError(`terminated ${base}/api/books`)) }),
+            );
+            const replies: Array<[Response, string]> = [
+                [broken, "NETWORK_ERROR"],
+                [text(`bad address ${base}`, 400), "HTTP_ERROR"],
+                [empty(308, { Location: `${base}/api/books` }), "HTTP_ERROR"],
+                [text(`see ${base}/x`, 308, { Location: `//name:${password}@127.0.0.1:${port}/x` }), "HTTP_ERROR"],
+            ];
+            for (const [reply, code] of replies) {
+                const sent: string[] = [];
+                const hooked: string[] = [];
+                const db = createClient(base, {
+                    onRequest: ({ url }) => void hooked.push(url),
+                    onResponse: ({ url }) => void hooked.push(url),
+                    fetch: (async (input: RequestInfo | URL) => {
+                        sent.push(String(input));
+                        return reply;
+                    }) as typeof fetch,
+                });
+                const error = await failure(db.entity("books").list());
+                assert.equal(error.code, code);
+                assert.equal(error.url, `${shown}/api/books`);
+                assert.deepEqual(sent, [`${base}/api/books`]);
+                assert.deepEqual(hooked, Array(reply === broken ? 1 : 2).fill(`${shown}/api/books`));
+                assertPlain(error, secrets);
+            }
+
+            const slow = await failure(createClient(base, { fetch: hanging, timeout: 5 }).entity("books").list());
+            assert.equal(slow.code, "TIMEOUT");
+            assertPlain(slow, secrets);
+
+            const controller = new AbortController();
+            const pending = createClient(base, { fetch: hanging }).entity("books").list({}, { signal: controller.signal });
+            setTimeout(() => controller.abort(), 5);
+            const aborted = await failure(pending);
+            assert.equal(aborted.code, "ABORTED");
+            assertPlain(aborted, secrets);
+
+            const invalid = await failure(createClient(base, { fetch: mockFetchRaw(text("cut")) }).admin.export());
+            assert.equal(invalid.url, `${shown}/api/export`);
+            assertPlain(invalid, secrets);
+        });
+    }
+
+    it("sends the same request with and without hooks", async () => {
+        const base = "http://name:hunter2secret@db.test:8089";
+        const requests: Array<[string, unknown]> = [];
+        const hooked: string[] = [];
+        const send = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            requests.push([String(input), { method: init!.method, headers: init!.headers, body: init!.body }]);
+            return json([]);
+        }) as typeof fetch;
+
+        for (const hooks of [
+            {},
+            {
+                onRequest: ({ url }: { url: string }) => void hooked.push(url),
+                onResponse: ({ url }: { url: string }) => void hooked.push(url),
+            },
+        ]) {
+            await createClient(base, { fetch: send, ...hooks }).entity("books").list({ limit: 2 });
+        }
+
+        assert.equal(requests[0][0], `${base}/api/books?limit=2`);
+        assert.deepEqual(requests[1], requests[0]);
+        assert.deepEqual(hooked, Array(2).fill("http://db.test:8089/api/books?limit=2"));
+    });
+
+    it("gives a plain address whatever its spelling", async () => {
+        const failing = (async (input: RequestInfo | URL) => {
+            throw new TypeError(`cannot reach ${String(input)}`);
+        }) as typeof fetch;
+
+        for (const [base, shown] of [
+            ["name:hunter2secret@db.test:8089", "db.test:8089"],
+            ["name:first/hunter2secret@db.test", "***@db.test"],
+            ["http:/name:hunter2secret@db.test", "http:/db.test"],
+            ["http:name:hunter2secret@db.test", "http:db.test"],
+            ["HTTPS:\\\\name:hunter2secret@db.test", "HTTPS:\\\\db.test"],
+            ["\\\\name:hunter2secret@db.test", "\\\\db.test"],
+            ["//name:hunter2secret@db.test", "//db.test"],
+            [" http://name:hunter2secret@db.test", " http://db.test"],
+        ]) {
+            const hooked: string[] = [];
+            const options = { onRequest: ({ url }: { url: string }) => void hooked.push(url) };
+            const error = await failure(createClient(base, { ...options, fetch: failing }).users.list());
+            assert.equal(error.url, `${shown}/api/security/user`);
+            assert.equal(
+                error.message,
+                `GET /api/security/user could not reach ElysianDB at ${shown}: cannot reach ${shown}/api/security/user`,
+            );
+            assert.deepEqual(hooked, [`${shown}/api/security/user`]);
+            assertPlain(error, ["hunter2secret"]);
+
+            assertPlain(await failure(createClient(base, { timeout: 2000 }).users.list()), ["hunter2secret"]);
+        }
+    });
+
+    it("gives a plain address when fetch reports the normalized one", async () => {
+        const failing = (async (input: RequestInfo | URL) => {
+            throw new TypeError(`error sending request for url (${new URL(String(input)).href})`);
+        }) as typeof fetch;
+
+        const error = await failure(createClient("HTTP://Name:13579/hunter2 secret@db.test", { fetch: failing }).users.list());
+        assertPlain(error, ["hunter2", "secret", "13579"]);
+    });
+
+    it("keeps the name and the codes of a cause, and nothing else", async () => {
+        const base = "http://name:hunter2secret@db.test";
+        const nested = { a: { b: { c: { d: { e: { f: base } } } } } };
+        const loop: Record<string, unknown> = { password: "hunter2secret" };
+        loop.self = loop;
+
+        for (const extra of [
+            {},
+            { input: new URL(base) },
+            { request: { url: new URL(base), nested } },
+            { password: "hunter2secret", loop },
+            { cause: Object.assign(new Error(`refused ${base}`), { code: "ECONNREFUSED", address: new URL(base) }) },
+        ]) {
+            const failing = (async (input: RequestInfo | URL) => {
+                throw Object.assign(new TypeError(`cannot reach ${String(input)}`), { code: "UND_ERR" }, extra);
+            }) as typeof fetch;
+
+            const error = await failure(createClient(base, { fetch: failing }).users.list());
+            const cause = error.cause as Error & { code?: string; cause?: Error & { code?: string } };
+            assert.equal(cause.name, "TypeError");
+            assert.equal(cause.code, "UND_ERR");
+            assert.equal(cause.message, "cannot reach http://db.test/api/security/user");
+            assert.equal(cause.cause?.code, "cause" in extra ? "ECONNREFUSED" : undefined);
+            assertPlain(error, ["hunter2secret"]);
+        }
+
+        const throwing = (async () => {
+            throw new URL(base);
+        }) as typeof fetch;
+        assertPlain(await failure(createClient(base, { fetch: throwing }).users.list()), ["hunter2secret"]);
+    });
+
+    it("keeps an @ of the path, and the cause when the address has no credentials", async () => {
+        const cause = Object.assign(new TypeError("fetch failed"), { input: "kept" });
+        const failing = (async () => {
+            throw cause;
+        }) as typeof fetch;
+
+        for (const [base, shown] of [
+            ["http://name@db.test", "http://db.test"],
+            ["http://db.test/a@b", "http://***@b"],
+            ["http://db.test", "http://db.test"],
+            ["/proxy/a@b", "/proxy/a@b"],
+        ]) {
+            const error = await failure(createClient(base, { fetch: failing }).users.get("a@b"));
+            assert.equal(error.url, `${shown}/api/security/user/a@b`);
+            assert.equal(
+                error.message,
+                `GET /api/security/user/a@b could not reach ElysianDB at ${shown}: fetch failed`,
+            );
+            assert.equal((error.cause as Error).message, "fetch failed");
+            assert.equal(error.cause === cause, base === shown);
+        }
     });
 });
