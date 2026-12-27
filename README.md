@@ -7,7 +7,7 @@
 
 **English** · [Français](docs/i18n/README.fr.md) · [Español](docs/i18n/README.es.md) · [Deutsch](docs/i18n/README.de.md) · [Nederlands](docs/i18n/README.nl.md) · [Português](docs/i18n/README.pt.md) · [中文](docs/i18n/README.zh.md) · [한국어](docs/i18n/README.ko.md) · [日本語](docs/i18n/README.ja.md)
 
-The official client for [ElysianDB](https://github.com/elysiandb/elysiandb), the single-binary backend that turns JSON into a REST API. It covers the whole HTTP API of ElysianDB 0.4 (see [Compatibility](#compatibility)):
+The official client for [ElysianDB](https://github.com/elysiandb/elysiandb), the single-binary backend that turns JSON into a REST API. It covers the whole HTTP API of ElysianDB 0.5 (see [Compatibility](#compatibility)):
 
 - **Documents**: typed CRUD, batch writes, filters, search, sort, pagination, projections, includes, async iteration
 - **Query API**: `and` / `or` filter trees and sorts on several fields
@@ -730,7 +730,7 @@ The client follows the versions of ElysianDB: client `0.X.y` is made for Elysian
 
 | Client | ElysianDB | Tested in CI |
 | --- | --- | --- |
-| 0.5.x | 0.5.x (Rust) | 0.5.0, 0.4.0, and 0.3.0 (the last Go version) |
+| 0.5.x | 0.5.x (Rust) | 0.5.1, 0.5.0, 0.4.0, and 0.3.0 (the last Go version) |
 | 0.4.x | 0.4.x (Rust) | 0.4.0, and 0.3.0 (the last Go version) |
 
 ElysianDB 0.2.x is not supported by client 0.5. The 0.0.x releases of the client predate this scheme.
@@ -766,9 +766,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-The CI runs both suites against ElysianDB 0.5.0 and 0.4.0, from the binaries of their published images, and 0.3.0, built from source.
+The CI runs both suites against ElysianDB 0.5.1, 0.5.0 and 0.4.0, from the binaries of their published images, and 0.3.0, built from source.
 
-To release, set the version in a pull request (`npm version 0.5.1 --no-git-tag-version` and the `CHANGELOG.md` entry), merge it, then run `make release` on an up-to-date `main`, which tags and pushes `v0.5.1`: the Release workflow runs the CI and publishes the package to npm with provenance, through npm trusted publishing (no token is stored).
+To release, set the version in a pull request (`npm version 0.5.2 --no-git-tag-version` and the `CHANGELOG.md` entry), merge it, then run `make release` on an up-to-date `main`, which tags and pushes `v0.5.2`: the Release workflow runs the CI and publishes the package to npm with provenance, through npm trusted publishing (no token is stored).
 
 `README.md` is the reference documentation: change it first, then the translations in [`docs/i18n`](docs/i18n), which are not published to npm. `CHANGELOG.md` is in English only.
 

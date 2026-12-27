@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 - 2026-12-27
+
+For ElysianDB 0.5.1. The code of the client does not change.
+
+### Changed
+
+- The CI also tests the client with ElysianDB 0.5.1.
+- The README says that the client covers the whole HTTP API of ElysianDB 0.5.
+
 ## 0.5.0 - 2026-12-25
 
 ### Added

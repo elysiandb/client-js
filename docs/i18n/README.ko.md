@@ -9,7 +9,7 @@
 
 > 이 문서는 번역본입니다. 기준 문서는 [영어 README](../../README.md)이며, 이 번역보다 더 최신 내용을 담고 있을 수 있습니다.
 
-[ElysianDB](https://github.com/elysiandb/elysiandb)의 공식 클라이언트입니다. ElysianDB는 JSON을 REST API로 바꿔 주는 단일 바이너리 백엔드입니다. 이 클라이언트는 ElysianDB 0.4의 HTTP API 전체를 지원합니다([호환성](#호환성) 참고):
+[ElysianDB](https://github.com/elysiandb/elysiandb)의 공식 클라이언트입니다. ElysianDB는 JSON을 REST API로 바꿔 주는 단일 바이너리 백엔드입니다. 이 클라이언트는 ElysianDB 0.5의 HTTP API 전체를 지원합니다([호환성](#호환성) 참고):
 
 - **문서**: 타입이 지정된 CRUD, 일괄 쓰기, 필터, 검색, 정렬, 페이지네이션, 프로젝션, 연관 엔티티 포함(includes), 비동기 이터레이션
 - **Query API**: `and` / `or` 필터 트리, 여러 필드 기준 정렬
@@ -732,7 +732,7 @@ ElysianDB에서는 다른 출처의 페이지가 할 수 있는 일에 다음과
 
 | 클라이언트 | ElysianDB | CI 테스트 버전 |
 | --- | --- | --- |
-| 0.5.x | 0.5.x (Rust) | 0.5.0, 0.4.0, 그리고 0.3.0(마지막 Go 버전) |
+| 0.5.x | 0.5.x (Rust) | 0.5.1, 0.5.0, 0.4.0, 그리고 0.3.0(마지막 Go 버전) |
 | 0.4.x | 0.4.x (Rust) | 0.4.0, 그리고 0.3.0(마지막 Go 버전) |
 
 클라이언트 0.5는 ElysianDB 0.2.x를 지원하지 않습니다. 클라이언트의 0.0.x 릴리스는 이 방식보다 먼저 나왔습니다.
@@ -768,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-CI는 게시된 이미지의 바이너리로 실행한 ElysianDB 0.5.0 및 0.4.0과, 소스에서 빌드한 0.3.0을 대상으로 두 테스트 스위트를 모두 실행합니다.
+CI는 게시된 이미지의 바이너리로 실행한 ElysianDB 0.5.1, 0.5.0 및 0.4.0과, 소스에서 빌드한 0.3.0을 대상으로 두 테스트 스위트를 모두 실행합니다.
 
-릴리스하려면 풀 리퀘스트에서 버전을 설정하고(`npm version 0.5.1 --no-git-tag-version`과 `CHANGELOG.md` 항목) 이를 병합한 다음, 최신 상태의 `main`에서 `make release`를 실행합니다. 이 명령이 `v0.5.1` 태그를 만들어 푸시하면, Release 워크플로가 CI를 실행한 뒤 npm trusted publishing을 통해 provenance와 함께 패키지를 npm에 배포합니다(토큰은 저장하지 않습니다).
+릴리스하려면 풀 리퀘스트에서 버전을 설정하고(`npm version 0.5.2 --no-git-tag-version`과 `CHANGELOG.md` 항목) 이를 병합한 다음, 최신 상태의 `main`에서 `make release`를 실행합니다. 이 명령이 `v0.5.2` 태그를 만들어 푸시하면, Release 워크플로가 CI를 실행한 뒤 npm trusted publishing을 통해 provenance와 함께 패키지를 npm에 배포합니다(토큰은 저장하지 않습니다).
 
 `README.md`가 기준 문서입니다. 먼저 이 문서를 수정한 다음 [`docs/i18n`](./)의 번역본을 수정하세요. 번역본은 npm에 배포되지 않습니다. `CHANGELOG.md`는 영어로만 작성합니다.
 

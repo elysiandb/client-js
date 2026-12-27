@@ -9,7 +9,7 @@
 
 > Esta é uma tradução. O [README em inglês](../../README.md) é a referência e pode estar mais atualizado.
 
-O cliente oficial do [ElysianDB](https://github.com/elysiandb/elysiandb), o backend distribuído como um único binário que transforma JSON em API REST. Ele cobre toda a API HTTP do ElysianDB 0.4 (veja [Compatibilidade](#compatibilidade)):
+O cliente oficial do [ElysianDB](https://github.com/elysiandb/elysiandb), o backend distribuído como um único binário que transforma JSON em API REST. Ele cobre toda a API HTTP do ElysianDB 0.5 (veja [Compatibilidade](#compatibilidade)):
 
 - **Documentos**: CRUD tipado, gravações em lote, filtros, pesquisa, ordenação, paginação, projeções, includes, iteração assíncrona
 - **Query API**: árvores de filtros `and` / `or` e ordenação por vários campos
@@ -732,7 +732,7 @@ O cliente acompanha as versões do ElysianDB: o cliente `0.X.y` é feito para o 
 
 | Cliente | ElysianDB | Testado na CI |
 | --- | --- | --- |
-| 0.5.x | 0.5.x (Rust) | 0.5.0, 0.4.0, e 0.3.0 (a última versão em Go) |
+| 0.5.x | 0.5.x (Rust) | 0.5.1, 0.5.0, 0.4.0, e 0.3.0 (a última versão em Go) |
 | 0.4.x | 0.4.x (Rust) | 0.4.0, e 0.3.0 (a última versão em Go) |
 
 O ElysianDB 0.2.x não é suportado pelo cliente 0.5. As versões 0.0.x do cliente são anteriores a esse esquema.
@@ -768,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-A CI executa os dois conjuntos de testes no ElysianDB 0.5.0 e 0.4.0, a partir dos binários das suas imagens publicadas, e no 0.3.0, compilado a partir do código-fonte.
+A CI executa os dois conjuntos de testes no ElysianDB 0.5.1, 0.5.0 e 0.4.0, a partir dos binários das suas imagens publicadas, e no 0.3.0, compilado a partir do código-fonte.
 
-Para publicar uma versão, defina a versão em um pull request (`npm version 0.5.1 --no-git-tag-version` e a entrada do `CHANGELOG.md`), faça o merge e depois execute `make release` com a branch `main` atualizada, o que cria e faz push da tag `v0.5.1`: o workflow Release executa a CI e publica o pacote no npm com proveniência, por meio do npm trusted publishing (nenhum token é armazenado).
+Para publicar uma versão, defina a versão em um pull request (`npm version 0.5.2 --no-git-tag-version` e a entrada do `CHANGELOG.md`), faça o merge e depois execute `make release` com a branch `main` atualizada, o que cria e faz push da tag `v0.5.2`: o workflow Release executa a CI e publica o pacote no npm com proveniência, por meio do npm trusted publishing (nenhum token é armazenado).
 
 `README.md` é a documentação de referência: altere-o primeiro e depois as traduções em [`docs/i18n`](./), que não são publicadas no npm. `CHANGELOG.md` existe apenas em inglês.
 

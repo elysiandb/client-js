@@ -9,7 +9,7 @@
 
 > 本文是译文。请以英文版 [README](../../README.md) 为准，英文版的内容可能比本译文更新。
 
-[ElysianDB](https://github.com/elysiandb/elysiandb) 的官方客户端。ElysianDB 是一个单二进制文件的后端，能把 JSON 直接变成 REST API。本客户端覆盖了 ElysianDB 0.4 的全部 HTTP API（参见[兼容性](#兼容性)）：
+[ElysianDB](https://github.com/elysiandb/elysiandb) 的官方客户端。ElysianDB 是一个单二进制文件的后端，能把 JSON 直接变成 REST API。本客户端覆盖了 ElysianDB 0.5 的全部 HTTP API（参见[兼容性](#兼容性)）：
 
 - **文档**：类型化 CRUD、批量写入、过滤、搜索、排序、分页、字段投影、关联展开、异步迭代
 - **Query API**：`and` / `or` 过滤树，以及多字段排序
@@ -732,7 +732,7 @@ ElysianDB 对跨源页面有以下限制：
 
 | 客户端 | ElysianDB | CI 中测试的版本 |
 | --- | --- | --- |
-| 0.5.x | 0.5.x（Rust） | 0.5.0、0.4.0，以及 0.3.0（最后一个 Go 版本） |
+| 0.5.x | 0.5.x（Rust） | 0.5.1、0.5.0、0.4.0，以及 0.3.0（最后一个 Go 版本） |
 | 0.4.x | 0.4.x（Rust） | 0.4.0，以及 0.3.0（最后一个 Go 版本） |
 
 客户端 0.5 不支持 ElysianDB 0.2.x。客户端的 0.0.x 版本早于这一版本规则。
@@ -768,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-CI 会针对 ElysianDB 0.5.0 和 0.4.0（使用其已发布镜像中的二进制文件）和 0.3.0（从源码构建）运行这两套测试。
+CI 会针对 ElysianDB 0.5.1、0.5.0 和 0.4.0（使用其已发布镜像中的二进制文件）和 0.3.0（从源码构建）运行这两套测试。
 
-发布时，先在一个 pull request 中设置版本号（`npm version 0.5.1 --no-git-tag-version` 以及 `CHANGELOG.md` 中的条目）并合并，然后在最新的 `main` 分支上运行 `make release`，它会创建并推送标签 `v0.5.1`：随后 Release 工作流会运行 CI，并通过 npm 可信发布（trusted publishing）把包连同来源证明（provenance）一起发布到 npm（不保存任何令牌）。
+发布时，先在一个 pull request 中设置版本号（`npm version 0.5.2 --no-git-tag-version` 以及 `CHANGELOG.md` 中的条目）并合并，然后在最新的 `main` 分支上运行 `make release`，它会创建并推送标签 `v0.5.2`：随后 Release 工作流会运行 CI，并通过 npm 可信发布（trusted publishing）把包连同来源证明（provenance）一起发布到 npm（不保存任何令牌）。
 
 `README.md` 是权威的参考文档：请先修改它，再更新 [`docs/i18n`](./) 中的译文，这些译文不会发布到 npm。`CHANGELOG.md` 只有英文版。
 
