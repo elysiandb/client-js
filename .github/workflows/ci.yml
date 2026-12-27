@@ -37,6 +37,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - elysiandb: v0.5.1
+            image: taymour/elysiandb@sha256:be0a9128e45963181fbda42da106b9e179e4c81dcbee791fcd4a2a7c8649ddd9
           - elysiandb: v0.5.0
             image: taymour/elysiandb@sha256:3cd02af427f6cfbedd58d0240167bb7eab019317e9ba7056a44f4e21a6a4f80b
           - elysiandb: v0.4.0

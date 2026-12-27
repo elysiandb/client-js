@@ -9,7 +9,7 @@
 
 > Dit is een vertaling. De [Engelse README](../../README.md) is de referentie en kan recenter zijn.
 
-De officiële client voor [ElysianDB](https://github.com/elysiandb/elysiandb), de backend in één binary die JSON omzet in een REST API. Hij dekt de volledige HTTP API van ElysianDB 0.4 (zie [Compatibiliteit](#compatibiliteit)):
+De officiële client voor [ElysianDB](https://github.com/elysiandb/elysiandb), de backend in één binary die JSON omzet in een REST API. Hij dekt de volledige HTTP API van ElysianDB 0.5 (zie [Compatibiliteit](#compatibiliteit)):
 
 - **Documenten**: getypeerde CRUD, batch-writes, filters, zoeken, sorteren, paginering, projecties, includes, asynchrone iteratie
 - **Query API**: filterbomen met `and` / `or` en sortering op meerdere velden
@@ -732,7 +732,7 @@ De client volgt de versies van ElysianDB: client `0.X.y` is gemaakt voor Elysian
 
 | Client | ElysianDB | Getest in de CI |
 | --- | --- | --- |
-| 0.5.x | 0.5.x (Rust) | 0.5.0, 0.4.0, en 0.3.0 (de laatste Go-versie) |
+| 0.5.x | 0.5.x (Rust) | 0.5.1, 0.5.0, 0.4.0, en 0.3.0 (de laatste Go-versie) |
 | 0.4.x | 0.4.x (Rust) | 0.4.0, en 0.3.0 (de laatste Go-versie) |
 
 ElysianDB 0.2.x wordt niet ondersteund door client 0.5. De 0.0.x-releases van de client zijn ouder dan dit schema.
@@ -768,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-De CI draait beide testsuites tegen ElysianDB 0.5.0 en 0.4.0, vanuit de binary's van de gepubliceerde images, en tegen 0.3.0, gebouwd vanuit de broncode.
+De CI draait beide testsuites tegen ElysianDB 0.5.1, 0.5.0 en 0.4.0, vanuit de binary's van de gepubliceerde images, en tegen 0.3.0, gebouwd vanuit de broncode.
 
-Voor een release zet je de versie in een pull request (`npm version 0.5.1 --no-git-tag-version` en de entry in `CHANGELOG.md`), merge je die en voer je daarna `make release` uit op een bijgewerkte `main`, dat de tag `v0.5.1` aanmaakt en pusht: de Release-workflow draait de CI en publiceert het pakket met provenance naar npm, via npm trusted publishing (er wordt geen token opgeslagen).
+Voor een release zet je de versie in een pull request (`npm version 0.5.2 --no-git-tag-version` en de entry in `CHANGELOG.md`), merge je die en voer je daarna `make release` uit op een bijgewerkte `main`, dat de tag `v0.5.2` aanmaakt en pusht: de Release-workflow draait de CI en publiceert het pakket met provenance naar npm, via npm trusted publishing (er wordt geen token opgeslagen).
 
 `README.md` is de referentiedocumentatie: pas die eerst aan en daarna de vertalingen in [`docs/i18n`](./), die niet naar npm worden gepubliceerd. `CHANGELOG.md` is alleen in het Engels beschikbaar.
 

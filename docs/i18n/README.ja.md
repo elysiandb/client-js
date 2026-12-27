@@ -9,7 +9,7 @@
 
 > このドキュメントは翻訳版です。正式なリファレンスは[英語版の README](../../README.md) であり、翻訳より内容が新しい場合があります。
 
-[ElysianDB](https://github.com/elysiandb/elysiandb) の公式クライアントです。ElysianDB は、JSON をそのまま REST API にするシングルバイナリのバックエンドです。本クライアントは ElysianDB 0.4 の HTTP API をすべてカバーしています（[互換性](#互換性)を参照）。
+[ElysianDB](https://github.com/elysiandb/elysiandb) の公式クライアントです。ElysianDB は、JSON をそのまま REST API にするシングルバイナリのバックエンドです。本クライアントは ElysianDB 0.5 の HTTP API をすべてカバーしています（[互換性](#互換性)を参照）。
 
 - **ドキュメント**：型付き CRUD、一括書き込み、フィルター、検索、ソート、ページネーション、プロジェクション、インクルード、非同期イテレーション
 - **Query API**：`and` / `or` のフィルターツリーと複数フィールドでのソート
@@ -732,7 +732,7 @@ ElysianDB では、別オリジンのページからできることに次の制�
 
 | クライアント | ElysianDB | CI でのテスト |
 | --- | --- | --- |
-| 0.5.x | 0.5.x（Rust） | 0.5.0、0.4.0、および 0.3.0（最後の Go 版） |
+| 0.5.x | 0.5.x（Rust） | 0.5.1、0.5.0、0.4.0、および 0.3.0（最後の Go 版） |
 | 0.4.x | 0.4.x（Rust） | 0.4.0、および 0.3.0（最後の Go 版） |
 
 クライアント 0.5 は ElysianDB 0.2.x をサポートしていません。クライアントの 0.0.x リリースは、この方式より前のものです。
@@ -768,9 +768,9 @@ scripts/start-test-servers.sh /path/to/elysiandb
 npm run test:integration:local
 ```
 
-CI では、公開イメージのバイナリを使った ElysianDB 0.5.0 および 0.4.0 と、ソースからビルドした 0.3.0 に対して、両方のテストスイートを実行します。
+CI では、公開イメージのバイナリを使った ElysianDB 0.5.1、0.5.0 および 0.4.0 と、ソースからビルドした 0.3.0 に対して、両方のテストスイートを実行します。
 
-リリースするには、プルリクエストでバージョンを設定し（`npm version 0.5.1 --no-git-tag-version` と `CHANGELOG.md` のエントリ）、それをマージしてから、最新の `main` ブランチで `make release` を実行します。このコマンドが `v0.5.1` のタグを作成してプッシュすると、Release ワークフローが CI を実行し、npm trusted publishing を通じて provenance 付きでパッケージを npm に公開します（トークンは保存されません）。
+リリースするには、プルリクエストでバージョンを設定し（`npm version 0.5.2 --no-git-tag-version` と `CHANGELOG.md` のエントリ）、それをマージしてから、最新の `main` ブランチで `make release` を実行します。このコマンドが `v0.5.2` のタグを作成してプッシュすると、Release ワークフローが CI を実行し、npm trusted publishing を通じて provenance 付きでパッケージを npm に公開します（トークンは保存されません）。
 
 `README.md` がリファレンスドキュメントです。まず `README.md` を更新し、その後 [`docs/i18n`](./) の翻訳を更新してください。翻訳は npm には公開されません。`CHANGELOG.md` は英語のみです。
 
